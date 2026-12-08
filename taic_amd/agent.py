@@ -28,6 +28,8 @@ from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
     ClaudeSDKClient,
+    CLIConnectionError,
+    ProcessError,
     RateLimitEvent,
     ResultMessage,
     SystemMessage,
@@ -49,6 +51,15 @@ ALLOWED_TOOLS = tuple(
 )
 MAX_LINES_PER_READ = 400
 DEFAULT_LIMIT_WAIT = 30 * 60
+STARTUP_RETRIES = 5
+STARTUP_RETRY_WAIT = 60
+
+
+def is_startup_failure(exc):
+    """Claude Code failed to start or to answer the SDK, as opposed to a real error."""
+    return isinstance(exc, (CLIConnectionError, ProcessError)) or (
+        "Control request timeout" in str(exc)
+    )
 
 
 def detail(report):
@@ -329,9 +340,19 @@ async def run_agent(session, args, native_summary, clock):
         session.log("session_start", number=number, resume=resume,
                     active_seconds=clock.active())  # fmt: skip
         options = agent_options(session, args, resume)
-        outcome, resume, resets_at = await run_one_session(
-            session, options, prompt, clock
-        )
+        for attempt in range(STARTUP_RETRIES + 1):
+            try:
+                outcome, resume, resets_at = await run_one_session(
+                    session, options, prompt, clock
+                )
+                break
+            except Exception as exc:
+                if not is_startup_failure(exc) or attempt == STARTUP_RETRIES:
+                    raise
+                wait = STARTUP_RETRY_WAIT * 2**attempt
+                session.log("startup_retry", attempt=attempt + 1, wait_seconds=wait,
+                            error=f"{type(exc).__name__}: {exc}"[:500])  # fmt: skip
+                await clock.pause_until(time.time() + wait - 60.0)
         session.log("session_end", number=number, outcome=outcome)
         if outcome in ("time", "error"):
             return outcome
@@ -378,7 +399,11 @@ def main():
         print(session.read(1, 5))
         print(session.verify())
     else:
-        stopped = asyncio.run(run_agent(session, args, detail(native), clock))
+        try:
+            stopped = asyncio.run(run_agent(session, args, detail(native), clock))
+        except BaseException as exc:  # noqa: BLE001 - record every stop in result.json
+            stopped = f"crashed: {type(exc).__name__}: {exc}"[:500]
+            session.log("crashed", error=stopped)
     best = session.verified.get(session.best_id)
     result = {
         "run_dir": str(run_dir),
@@ -393,7 +418,7 @@ def main():
     }
     (run_dir / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
-    return 0
+    return 1 if stopped.startswith("crashed") else 0
 
 
 if __name__ == "__main__":
