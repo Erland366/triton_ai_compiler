@@ -137,3 +137,23 @@ Against capture `a100-ref-388901` (K=1024, its own inputs from different seeds, 
 So the model of A100's tensor-core accumulation that the agent found generalizes beyond the shape and inputs it was developed on. This tests the kernel, not the agent: the agent has not yet been run at K=1024.
 
 Evidence: `/vast/users/qirong.ho/erland/taic_runs/k1024-port/exact_k1024.llir` (sha256 prefix `bb0e3b3b7bddb3f0`, untracked; `diff` against `exact_k4096.llir` in the same folder shows the three lines), verified on `auh7-1b-gpu-240` GPU 2 with `taic_amd/verifier.py` at commit `110b240`.
+
+## F11: Three canonical runs, each exact within its first hour; the harness crashed on resume (2026-11-25, measured 2026-12-08)
+
+Three runs of the F9 setup (same code, prompt, model and tools; MatMul with FP32 output at K=4096; on GPUs 1, 3 and 5 in parallel) were meant to last 12 active hours each. All three hit the subscription's five-hour usage window after about 1.05 active hours and paused correctly, then crashed on resuming at 15:11 UTC: starting the next Claude Code session failed with `Control request timeout: initialize`, which the harness did not catch, so no run wrote its result. Fixed in commit `c46a196`: startup failures are now retried up to 5 times, and every run writes `result.json` whatever ends it.
+
+Within the hour each had, every run found an exact kernel:
+
+| Run | First exact kernel | Exact kernels | Fastest exact, re-measured alone on one idle MI210 |
+|---|---|---|---|
+| 1 | 43.1 min | 4 | 57.07 ms (candidate 6) |
+| 2 | 47.7 min | 1 | 642.75 ms (candidate 3) |
+| 3 | 33.4 min | 4 | 68.26 ms (candidate 6) |
+
+With the F9 pilot, this setup has found an exact MatMul kernel in 4 of 4 runs, each within its first hour. The fastest is still about 45 times slower than native MI210 Triton (1.26 ms autotuned), and the speed phase each run was meant to have did not happen.
+
+The runs took different routes: runs 1 and 3 emulate the fixed-point accumulation with vectorised integer arithmetic and shared memory, and run 2 keeps MI210's BF16 matrix instruction and corrects its result, which is exact but slow. These descriptions are read from the code, not checked step by step.
+
+Held-out shape: run 1's kernel, ported to K=1024 by changing three lines of its active kernel function (A's row offset, the clamp on the prefetched group index, and the K-loop bound of 64 groups instead of 256), is exact against capture `a100-ref-388901`, sealed inputs included, at 14.05 ms. That is a second, independently found kernel whose arithmetic holds at the held-out shape (F10 was the first).
+
+Evidence: `/vast/users/qirong.ho/erland/taic_runs/canonical-r1` to `canonical-r3`, and `canonical-finals/` (untracked), which holds the three kernels, their re-measured reports, and `run1_candidate006_k1024.llir` (sha256 prefixes `07ef72fc1b9a38e3` for run 1's kernel, `b16c56e5841b0cfd` for its port). Re-measured on `auh7-1b-gpu-247` GPU 2 with the verifier at commit `c46a196`.
