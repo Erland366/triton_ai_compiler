@@ -241,6 +241,12 @@ def parse_args():
     parser.add_argument("--verify-timeout", type=int, default=600)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--start-candidate", type=Path)
+    parser.add_argument(
+        "--reference-file",
+        type=Path,
+        help="A document appended to the task prompt as reference material.",
+    )
+    parser.add_argument("--reference-title", default="Reference material")
     return parser.parse_args()
 
 
@@ -356,6 +362,11 @@ async def run_agent(session, args, native_summary, clock):
         KERNELS[args.kernel], session.config, args.stage, session.candidate_name,
         native_summary, len(session.current.splitlines()),
     )  # fmt: skip
+    if args.reference_file is not None:
+        prompt += (
+            f"\n\n## {args.reference_title}\n\n```\n"
+            f"{args.reference_file.read_text().rstrip()}\n```"
+        )
     resume = None
     for number in range(args.max_sessions):
         if clock.remaining() <= 0:
@@ -420,7 +431,9 @@ def main():
     session.log("start", sdk=claude_agent_sdk.__version__, kernel=args.kernel, capture=manifest["name"], stage=args.stage,
                 model=args.model, effort=args.effort, hours=args.hours,
                 dry_run=args.dry_run, native=summary(native),
-                start_candidate=str(args.start_candidate))  # fmt: skip
+                start_candidate=str(args.start_candidate),
+                reference_file=str(args.reference_file),
+                reference_title=args.reference_title)  # fmt: skip
     start_summary = detail(native)
     if args.start_candidate is not None:
         print(session.verify())
