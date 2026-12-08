@@ -16,6 +16,8 @@ import argparse
 import asyncio
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -204,6 +206,25 @@ def build_server(session):
     return create_sdk_mcp_server(name=SERVER_NAME, version="1.0.0", tools=tools)
 
 
+def save_transcripts(run_dir):
+    """Copy Claude Code's own session transcripts for this run into the run folder.
+
+    Claude Code keeps them under its config folder, in a folder named after the run's
+    working directory, and may delete old ones; a copy here keeps the full record.
+    """
+    config_dir = os.environ.get("TAIC_CLAUDE_CONFIG_DIR")
+    if not config_dir:
+        return []
+    source = Path(config_dir) / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(run_dir))
+    target = run_dir / "claude_transcripts"
+    copied = []
+    for transcript in sorted(source.glob("*.jsonl")):
+        target.mkdir(exist_ok=True)
+        shutil.copy2(transcript, target / transcript.name)
+        copied.append(transcript.name)
+    return copied
+
+
 def parse_args():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -305,12 +326,12 @@ async def run_one_session(session, options, prompt, clock):
                 elif isinstance(message, AssistantMessage):
                     for block in message.content:
                         if isinstance(block, TextBlock):
-                            session.log("text", text=block.text[:4000])
+                            session.log("text", text=block.text)
                         elif isinstance(block, ThinkingBlock):
-                            session.log("thinking", text=block.thinking[:4000])
+                            session.log("thinking", text=block.thinking)
                         elif isinstance(block, ToolUseBlock):
                             session.log("tool_use", name=block.name,
-                                        input=json.dumps(block.input)[:2000])  # fmt: skip
+                                        input=json.dumps(block.input))  # fmt: skip
                     if message.error == "rate_limit" and outcome != "time":
                         outcome = "rate_limited"
                     elif message.error:
@@ -430,6 +451,7 @@ def main():
         "best_summary": summary(best[1]) if best else None,
         "native_summary": summary(native),
     }
+    result["claude_transcripts"] = save_transcripts(run_dir)
     (run_dir / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
     return 1 if stopped.startswith("crashed") else 0
