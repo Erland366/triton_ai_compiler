@@ -157,3 +157,19 @@ The runs took different routes: runs 1 and 3 emulate the fixed-point accumulatio
 Held-out shape: run 1's kernel, ported to K=1024 by changing three lines of its active kernel function (A's row offset, the clamp on the prefetched group index, and the K-loop bound of 64 groups instead of 256), is exact against capture `a100-ref-388901`, sealed inputs included, at 14.05 ms. That is a second, independently found kernel whose arithmetic holds at the held-out shape (F10 was the first).
 
 Evidence: `/vast/users/qirong.ho/erland/taic_runs/canonical-r1` to `canonical-r3`, and `canonical-finals/` (untracked), which holds the three kernels, their re-measured reports, and `run1_candidate006_k1024.llir` (sha256 prefixes `07ef72fc1b9a38e3` for run 1's kernel, `b16c56e5841b0cfd` for its port). Re-measured on `auh7-1b-gpu-247` GPU 2 with the verifier at commit `c46a196`.
+
+## F12: A speed run made the exact kernel 1.42 times faster, then the agent stopped (2026-12-08)
+
+One run with the fixed harness (commit `06f25e3`) started the agent from run 1's exact kernel (F11, 57.07 ms) with a task prompt asking it to make the kernel faster while every output bit stays identical; otherwise the setup matched F9 to F11 (MatMul with FP32 output at K=4096, Opus 5.5 at effort high, the five tools, the agent container, alone on one idle MI210).
+
+| | Latency, re-measured alone | Exact |
+|---|---|---|
+| Starting kernel (run 1, candidate 6) | 57.07 ms | yes |
+| Best of the speed run (candidate 62) | 40.20 ms | yes, sealed inputs included |
+| Native MI210 Triton, autotuned | 1.26 ms | no |
+
+So the agent cut the exact kernel's time by 30% (1.42 times faster). It is still about 32 times slower than native. Of the 66 candidates it verified, all but a few stayed exact. Its K=1024 port, made with the same three-line change as run 1's kernel, is exact against capture `a100-ref-388901`, sealed inputs included, at 10.18 ms: a third kernel whose arithmetic holds at the held-out shape.
+
+The run stopped after 2.63 of its 12 active hours, because the agent kept ending its turn: the harness resumes it up to 20 times when time remains, and from the sixth session on it mostly replied without trying anything new. Its last experiment, running both column halves of a tile in one pass, was exact but no faster (40.30 ms), and it named candidate 62 its best. So this measures how far one agent run got before it judged itself done, not how far 12 hours could go.
+
+Evidence: `/vast/users/qirong.ho/erland/taic_runs/speed-r1/20261208T100002Z_MatrixMultiplicationBF16OutputFloat32/` with its `claude_transcripts/` and `history/` (206 changes, all 118 checks matching the saved candidates), and `canonical-finals/speed_candidate062.llir` (sha256 prefix `05894579765c712d`) and `speed_candidate062_k1024.llir` (`3cbd46483e159186`), all untracked. Re-measured on `auh7-1b-gpu-247` GPU 2 with the verifier at commit `c6d9cc7`.
