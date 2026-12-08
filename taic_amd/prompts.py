@@ -72,3 +72,31 @@ Read the candidate, form a hypothesis about why its bits differ from A100's, cha
 it, and verify. Continue until the candidate matches exactly, then make the matching
 candidate faster while keeping it exact.
 """.strip()
+
+
+def exact_start_prompt(
+    kernel_class, config, stage, candidate_name, start_summary, lines
+):
+    return f"""
+## Kernel
+
+`{kernel_class.__name__}`, launched with config {config}. Its Triton source:
+
+```python
+{inspect.getsource(kernel_class)}
+```
+
+## Your candidate
+
+The current candidate is `{candidate_name}` ({lines} lines, {stage} stage). It already
+matches the A100 reference exactly on every test input, sealed ones included, and has
+been verified as candidate 0:
+
+{start_summary}
+
+Native AMD Triton's own kernel, which does not match, is about 45 times faster. Your
+task is to make this candidate as fast as you can while every output bit stays exactly
+the same. Only exact candidates count: a faster candidate that differs in one bit is
+worthless, so verify every change and reset to the fastest exact candidate when a
+change breaks exactness.
+""".strip()

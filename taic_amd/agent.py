@@ -41,7 +41,7 @@ from claude_agent_sdk import (
 )
 
 from bf16_kernels import KERNELS
-from taic_amd.prompts import SYSTEM_PROMPT, task_prompt
+from taic_amd.prompts import SYSTEM_PROMPT, exact_start_prompt, task_prompt
 from taic_amd.verifier import summary, verify
 
 SERVER_NAME = "taic"
@@ -219,6 +219,7 @@ def parse_args():
     parser.add_argument("--effort", default="high")
     parser.add_argument("--verify-timeout", type=int, default=600)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--start-candidate", type=Path)
     return parser.parse_args()
 
 
@@ -329,7 +330,8 @@ async def run_one_session(session, options, prompt, clock):
 
 
 async def run_agent(session, args, native_summary, clock):
-    prompt = task_prompt(
+    make_prompt = exact_start_prompt if args.start_candidate else task_prompt
+    prompt = make_prompt(
         KERNELS[args.kernel], session.config, args.stage, session.candidate_name,
         native_summary, len(session.current.splitlines()),
     )  # fmt: skip
@@ -386,13 +388,25 @@ def main():
     if native["status"] != "ok":
         raise RuntimeError(f"Native kernel failed to verify: {summary(native)}")
     start_text = (native_dir / f"kernel.{args.stage}").read_text()
+    if args.start_candidate is not None:
+        if args.start_candidate.suffix != f".{args.stage}":
+            raise ValueError(f"--start-candidate must be a .{args.stage} file.")
+        start_text = args.start_candidate.read_text()
     session = Session(
         run_dir, args.kernel, capture, args.stage, start_text, args.verify_timeout
     )
     session.config = config
     session.log("start", sdk=claude_agent_sdk.__version__, kernel=args.kernel, capture=manifest["name"], stage=args.stage,
                 model=args.model, effort=args.effort, hours=args.hours,
-                dry_run=args.dry_run, native=summary(native))  # fmt: skip
+                dry_run=args.dry_run, native=summary(native),
+                start_candidate=str(args.start_candidate))  # fmt: skip
+    start_summary = detail(native)
+    if args.start_candidate is not None:
+        print(session.verify())
+        start = session.verified[0][1]
+        if start["status"] != "ok" or not start["exact"]:
+            raise RuntimeError(f"The start candidate is not exact: {summary(start)}")
+        start_summary = detail(start)
     clock = Clock(args.hours)
     stopped = "dry_run"
     if args.dry_run:
@@ -400,7 +414,7 @@ def main():
         print(session.verify())
     else:
         try:
-            stopped = asyncio.run(run_agent(session, args, detail(native), clock))
+            stopped = asyncio.run(run_agent(session, args, start_summary, clock))
         except BaseException as exc:  # noqa: BLE001 - record every stop in result.json
             stopped = f"crashed: {type(exc).__name__}: {exc}"[:500]
             session.log("crashed", error=stopped)
