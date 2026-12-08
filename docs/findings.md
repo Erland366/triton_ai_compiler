@@ -168,7 +168,7 @@ One run with the fixed harness (commit `06f25e3`) started the agent from run 1's
 | Best of the speed run (candidate 62) | 40.20 ms | yes, sealed inputs included |
 | Native MI210 Triton, autotuned | 1.26 ms | no |
 
-So the agent cut the exact kernel's time by 30% (1.42 times faster). It is still about 32 times slower than native. Of the 66 candidates it verified, all but a few stayed exact. Its K=1024 port, made with the same three-line change as run 1's kernel, is exact against capture `a100-ref-388901`, sealed inputs included, at 10.18 ms: a third kernel whose arithmetic holds at the held-out shape.
+So the agent cut the exact kernel's time by 30% (1.42 times faster). It is still about 32 times slower than native. Of the 66 candidates it verified, 63 stayed exact, 2 were not, and 1 crashed. Its K=1024 port, made with the same three-line change as run 1's kernel, is exact against capture `a100-ref-388901`, sealed inputs included, at 10.18 ms: a third kernel whose arithmetic holds at the held-out shape.
 
 The run stopped after 2.63 of its 12 active hours, because the agent kept ending its turn: the harness resumes it up to 20 times when time remains, and from the sixth session on it mostly replied without trying anything new. Its last experiment, running both column halves of a tile in one pass, was exact but no faster (40.30 ms), and it named candidate 62 its best. So this measures how far one agent run got before it judged itself done, not how far 12 hours could go.
 
