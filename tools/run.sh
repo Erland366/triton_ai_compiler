@@ -12,7 +12,10 @@
 # the suffix is IMAGE_SUFFIX_AMD or IMAGE_SUFFIX_NVIDIA from the project's settings. What it does:
 #   - vendor: AMD if /dev/kfd exists, NVIDIA if nvidia-smi works (RUN_VENDOR=amd|nvidia overrides);
 #   - GPU: AMD: N is the node's GPU index, passed as HIP_VISIBLE_DEVICES=N. NVIDIA: N indexes the allocation's
-#     CUDA_VISIBLE_DEVICES; that entry is resolved to its UUID with nvidia-smi and passed as CUDA_VISIBLE_DEVICES;
+#     CUDA_VISIBLE_DEVICES; that entry is resolved to its UUID with nvidia-smi and passed as CUDA_VISIBLE_DEVICES.
+#     On NVIDIA it refuses a broken GPU before starting: every nvidia-smi call has a time limit (RUN_SMI_TIMEOUT,
+#     30 s), and a GPU whose temperature, compute mode or performance state reads as an error (ERR!, Unknown Error,
+#     GPU is lost) is refused, naming the node and the GPU;
 #   - clean environment (--cleanenv): only the variables below and the project's ENV list reach the command;
 #     HF_HUB_OFFLINE=1 unless the project sets ENV itself;
 #   - runs right here, on this node: no srun. If $SLURM_JOB_ID is set (inside an allocation or an sbatch job), the
@@ -45,6 +48,12 @@ while (( $# )); do
   esac
 done
 die() { echo "error: $*" >&2; exit 1; }
+smi() {  # nvidia-smi with a time limit: a faulty GPU can make it hang
+  local out rc
+  out=$(timeout "${RUN_SMI_TIMEOUT:-30}" nvidia-smi "$@" 2>&1); rc=$?
+  (( rc == 124 )) && die "nvidia-smi did not answer within ${RUN_SMI_TIMEOUT:-30} s on $(hostname -s); a GPU there may be faulty"
+  printf '%s\n' "$out"; return $rc
+}
 [[ $# -ge 2 && -n $gpu && -n $log ]] || { awk 'NR > 1 && /^#/ {sub(/^# ?/, ""); print; next} NR > 1 {exit}' "$0"; exit 2; }
 [[ $gpu =~ ^[0-9]+$ ]] || die "--gpu must be one GPU index"
 [[ $log =~ ^[A-Za-z0-9._+-]+$ ]] || die "--log NAME must be letters, digits, . _ + -"
@@ -54,7 +63,7 @@ if REPO=$(git rev-parse --show-toplevel 2>/dev/null); then has_git=1
 else has_git=0; REPO=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd); fi
 if [[ -n ${RUN_VENDOR:-} ]]; then VENDOR=$RUN_VENDOR
 elif [[ -e /dev/kfd ]]; then VENDOR=amd
-elif nvidia-smi -L > /dev/null 2>&1; then VENDOR=nvidia
+elif command -v nvidia-smi > /dev/null && smi -L > /dev/null; then VENDOR=nvidia
 else die "no AMD (/dev/kfd) or NVIDIA (nvidia-smi) GPU on $(hostname -s); set RUN_VENDOR to override"; fi
 
 IMAGE_DIR=containers LOG_DIR=logs IMAGE_SUFFIX_AMD="" IMAGE_SUFFIX_NVIDIA="" RUNTIME=auto RUNTIME_AMD="" RUNTIME_NVIDIA="" ROCM=0
@@ -85,11 +94,16 @@ else
   IFS=, read -r -a visible <<< "$CUDA_VISIBLE_DEVICES"
   (( gpu < ${#visible[@]} )) || die "--gpu $gpu but the allocation has ${#visible[@]} GPU(s): $CUDA_VISIBLE_DEVICES"
   entry=${visible[$gpu]}
-  device=$(nvidia-smi --query-gpu=index,uuid --format=csv,noheader | tr -d ' ' \
+  device=$(smi --query-gpu=index,uuid --format=csv,noheader | tr -d ' ' \
     | awk -F, -v e="$entry" '$1 == e || $2 == e {print $2}')
   [[ $device == GPU-* ]] || die "no GPU with index or UUID '$entry' in nvidia-smi"
   gpu_env=(CUDA_VISIBLE_DEVICES=$device)
-  gpu_info=$(nvidia-smi --query-gpu=uuid,name,driver_version --format=csv,noheader 2>/dev/null \
+  health=$(smi --query-gpu=uuid,temperature.gpu,compute_mode,pstate --format=csv,noheader | awk -F', ' -v d="$device" '$1 == d')
+  [[ -n $health ]] || die "nvidia-smi on $(hostname -s) returned nothing for GPU $device"
+  if grep -qiE 'ERR!|Unknown Error|GPU is lost|Not Supported.*Not Supported' <<< "$health"; then
+    die "GPU $device on $(hostname -s) (index $entry of CUDA_VISIBLE_DEVICES) looks faulty: $health; avoid this node (sbatch --exclude=$(hostname -s))"
+  fi
+  gpu_info=$(smi --query-gpu=uuid,name,driver_version --format=csv,noheader 2>/dev/null \
     | awk -F', ' -v d="$device" '$1 == d {gsub(/ /, "_", $2); print "gpu_name=" $2 " gpu_uuid=" $1 " driver=" $3}')
 fi
 
