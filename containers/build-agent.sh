@@ -1,19 +1,10 @@
 #!/usr/bin/env bash
 # Build the agent image for MI210 with Apptainer:
 #
-#   containers/build-agent.sh
+#   containers/build-agent.sh [--force]
 #
-# Writes containers/agent-rocm.sif, its .sha256, and agent-rocm.frozen.txt (commit the
-# last one). Temporary files stay in RAM (/dev/shm), because --fakeroot cannot use NFS
-# for them, and are removed on exit.
+# Same as tools/build.sh agent-rocm (gpu-pool's image builder; settings in containers/run.conf): writes
+# containers/agent-rocm.sif, its .sha256, and agent-rocm.frozen.txt (commit the last one); temporary files in RAM
+# (/dev/shm). An existing image is replaced only with --force.
 set -euo pipefail
-cd "$(dirname "$0")"
-build_tmp="$(mktemp -d /dev/shm/agent-build.XXXXXX)"
-trap 'rm -rf "$build_tmp"' EXIT
-export APPTAINER_TMPDIR="$build_tmp" TMPDIR="$build_tmp"
-export APPTAINER_CACHEDIR="$PWD/.singularity-cache"
-mkdir -p "$APPTAINER_CACHEDIR"
-apptainer build --fakeroot --force agent-rocm.sif.partial agent-rocm.def
-mv agent-rocm.sif.partial agent-rocm.sif
-sha256sum agent-rocm.sif > agent-rocm.sif.sha256
-apptainer exec --cleanenv agent-rocm.sif cat /opt/locks/frozen.txt > agent-rocm.frozen.txt
+exec "$(cd "$(dirname "$0")/.." && pwd)/tools/build.sh" "$@" agent-rocm

@@ -36,3 +36,4 @@ matmul/direct_cutlass_kernel_fp16
 /lab/work/
 /runs/
 .pool/
+/containers/.build-cache/
