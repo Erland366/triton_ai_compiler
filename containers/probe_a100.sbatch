@@ -9,7 +9,7 @@
 #SBATCH --output=logs/probe_a100_%j.out
 # Subnormal handling of A100's matrix and FMA paths (probes/subnormal.py). It needs the image from
 # check_a100.sbatch and a clean checkout (tools/run.sh --clean refuses otherwise). Log:
-# logs/probe_a100_<job>.log (node, GPU name/UUID/driver, image SHA-256, commit). Submit from the repository root:
+# logs/probe_a100_<job>_<UTC time>.log (node, GPU name/UUID/driver, image SHA-256, commit). Submit from the repository root:
 #
 #   mkdir -p logs && sbatch containers/probe_a100.sbatch
 set -euo pipefail

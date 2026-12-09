@@ -10,7 +10,7 @@
 # Sanity and repeat check of the BF16 kernels on one A100, building the image if needed (tools/build.sh).
 # Memory and CPUs are explicit because this cluster's default is about 2 GB and 2 CPUs. The run goes through
 # tools/run.sh (settings in containers/run.conf): only the job's GPU, no host $HOME or /tmp, and a log
-# logs/check_a100_<job>.log with the node, GPU name/UUID/driver, image SHA-256, commit and dirty flag.
+# logs/check_a100_<job>_<UTC time>.log with the node, GPU name/UUID/driver, image SHA-256, commit and dirty flag.
 # Submit from the repository root:
 #
 #   mkdir -p logs && sbatch containers/check_a100.sbatch
