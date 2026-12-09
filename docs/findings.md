@@ -173,3 +173,24 @@ So the agent cut the exact kernel's time by 30% (1.42 times faster). It is still
 The run stopped after 2.63 of its 12 active hours, because the agent kept ending its turn: the harness resumes it up to 20 times when time remains, and from the sixth session on it mostly replied without trying anything new. Its last experiment, running both column halves of a tile in one pass, was exact but no faster (40.30 ms), and it named candidate 62 its best. So this measures how far one agent run got before it judged itself done, not how far 12 hours could go.
 
 Evidence: `/vast/users/qirong.ho/erland/taic_runs/speed-r1/20261208T100002Z_MatrixMultiplicationBF16OutputFloat32/` with its `claude_transcripts/` and `history/` (206 changes, all 118 checks matching the saved candidates), and `canonical-finals/speed_candidate062.llir` (sha256 prefix `05894579765c712d`) and `speed_candidate062_k1024.llir` (`3cbd46483e159186`), all untracked. Re-measured on `auh7-1b-gpu-247` GPU 2 with the verifier at commit `c6d9cc7`.
+
+## F13: Three more kernels; two matched with the unchanged setup, GELU needed NVIDIA's erf code (2026-12-08)
+
+One run per kernel of the F9 to F11 setup, unchanged (native AMD Triton's LLVM IR as the start, Opus 5.5 at effort high, the five tools, the agent container, the same prompt including its MatMul-specific background), 4 active hours each, on GPUs 1, 3 and 5 in parallel, against capture `a100-ref-381110`. Latencies re-measured alone on one idle MI210.
+
+| Kernel | First exact kernel | Best exact, re-measured alone | Native MI210 Triton, autotuned | Exact vs native |
+|---|---|---|---|---|
+| ReductionSum per row (8 warps) | 2.6 min | 13.4 µs | 13.3 µs | about 1.0 times |
+| MatMul, BF16 output | 14.2 min | 37.67 ms | 1.23 ms | about 31 times |
+| GELU, FP32 output | never (best 99.51% of visible values bit-equal) | none | 18.7 µs | none |
+| GELU, FP32 output, with libdevice's `__nv_erff` in the prompt | 3.4 min | 20.4 µs | 18.7 µs | about 1.09 times |
+
+- **ReductionSum:** the agent rewrote the reduction so MI210 follows A100's order: A100's 8 warps of 32 threads give 256 threads, each summing 16 values, and native MI210 code with 64-wide wavefronts splits each row differently. Matching costs nothing measurable.
+- **MatMul with BF16 output:** the same accumulation problem as F9 plus rounding to BF16, which both vendors do the same way (F4). The run made its first exact kernel (146.4 ms) about 3.9 times faster within the same run.
+- **GELU without help:** about 13 of the 65,280 finite BF16 inputs stayed wrong, all in the large-argument branch of `erf`. The agent stated it needed NVIDIA's `erf` constants and the exact behaviour of A100's `ex2.approx`, and declined to special-case those inputs, which the prompt forbids.
+- **GELU with `__nv_erff`:** a second run differed only in a reference document appended to the prompt: libdevice's `__nv_erff` (196 lines of LLVM IR from `libdevice.10.bc` in the stock Triton 3.6.0 CUDA wheel, disassembled with llvmlite 0.50.0), with a neutral header that does not say which of its flush-to-zero or normal branches A100 takes. The agent reproduced `__nv_erff` and found by testing that A100's `ex2.approx` matches exp2 rounded toward zero, not correctly rounded, then made NaN outputs use NVIDIA's NaN bit pattern. Since GELU's test inputs include every finite BF16 value and each output depends on one input, this kernel matches A100 for every finite BF16 input. The rounding-toward-zero model of `ex2.approx` is confirmed only for the arguments GELU produces.
+- **Agents stop early:** every run ended with `sessions_exhausted`, the agent repeatedly declaring itself done, well before 4 active hours (8 to 117 minutes). Two runs hit the usage window, paused 2.62 hours, and resumed correctly with the fixed harness (commit `c46a196`).
+
+Limits: one run per kernel and setup; the GELU comparison is one run with the reference against one without; the reference changes what the agent knows, so that result belongs to a different setup from the others.
+
+Evidence: run folders `/vast/users/qirong.ho/erland/taic_runs/kernels-reduction/`, `kernels-matmul-bf16/`, `kernels-gelu-fp32/`, and `runs/gelu-fp32-libdevice/` (with `nv_erff.ll`), each with `claude_transcripts/` and `history/`; kernels and re-measured reports in `canonical-finals/`: `reduction_best.llir` (`6f951a4093490ed0`), `matmul_bf16_candidate046.llir` (`c3e357b50497129f`), `gelu_fp32_libdevice_candidate013.llir` (`6b50f0f50bed4ff6`). All untracked. Re-measured on `auh7-1b-gpu-247` GPU 2.
