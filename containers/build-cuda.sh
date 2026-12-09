@@ -11,4 +11,5 @@
 set -euo pipefail
 [[ $# -ge 1 ]] || { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 [[ "$1" =~ ^cu[0-9]+$ ]] || { echo "error: CUDA_TAG must look like cu126, got '$1'" >&2; exit 1; }
-exec "$(cd "$(dirname "$0")/.." && pwd)/tools/build.sh" "${@:2}" "triton-$1"
+# RUN_VENDOR: an NVIDIA image, also when built on a login node without a GPU.
+RUN_VENDOR=nvidia exec "$(cd "$(dirname "$0")/.." && pwd)/tools/build.sh" "${@:2}" "triton-$1"
