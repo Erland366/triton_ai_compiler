@@ -17,7 +17,7 @@
 #     NAME<suffix>.frozen.txt next to the recipe (commit it);
 #   - the whole build output goes to LOG_DIR/build_NAME_<UTC time>.log as well.
 # Project settings: containers/run.conf (the file run.sh reads). Besides IMAGE_DIR, LOG_DIR, the suffixes and
-# RUNTIME, build.sh reads BUILD_MIN_TMP_GB (40) and FROZEN_PATH (/opt/locks/frozen.txt; empty = none), and calls a
+# RUNTIME / RUNTIME_AMD / RUNTIME_NVIDIA, build.sh reads BUILD_MIN_TMP_GB (40) and FROZEN_PATH (/opt/locks/frozen.txt; empty = none), and calls a
 # function pre_build (with NAME, VENDOR, REPO set) that may set DEF (the recipe), SIF (the image), FROZEN_PATH and
 # add to BUILD_ARGS (e.g. --build-arg CUDA_TAG=cu126).
 set -euo pipefail
@@ -39,19 +39,22 @@ if [[ -n ${RUN_VENDOR:-} ]]; then VENDOR=$RUN_VENDOR
 elif [[ -e /dev/kfd ]]; then VENDOR=amd
 elif nvidia-smi -L > /dev/null 2>&1; then VENDOR=nvidia
 else die "no AMD (/dev/kfd) or NVIDIA (nvidia-smi) GPU on $(hostname -s); set RUN_VENDOR to override"; fi
-IMAGE_DIR=containers LOG_DIR=logs IMAGE_SUFFIX_AMD="" IMAGE_SUFFIX_NVIDIA="" RUNTIME=auto BUILD_MIN_TMP_GB=40
+IMAGE_DIR=containers LOG_DIR=logs IMAGE_SUFFIX_AMD="" IMAGE_SUFFIX_NVIDIA="" RUNTIME=auto RUNTIME_AMD="" RUNTIME_NVIDIA=""
+BUILD_MIN_TMP_GB=40
 pre_build() { :; }
 conf="$REPO/containers/run.conf"
 IMAGE=""  # run.conf may refer to IMAGE (run.sh sets it); build.sh uses NAME
-[[ -f $conf ]] && source "$conf"
+[[ -f $conf ]] && { source "$conf" || true; }  # a final false test in run.conf is not an error
 [[ $IMAGE_DIR == /* ]] || IMAGE_DIR="$REPO/$IMAGE_DIR"
 [[ $LOG_DIR == /* ]] || LOG_DIR="$REPO/$LOG_DIR"
-suffix=$IMAGE_SUFFIX_AMD; [[ $VENDOR == nvidia ]] && suffix=$IMAGE_SUFFIX_NVIDIA
+if [[ $VENDOR == nvidia ]]; then suffix=$IMAGE_SUFFIX_NVIDIA; [[ -n $RUNTIME_NVIDIA ]] && RUNTIME=$RUNTIME_NVIDIA
+else suffix=$IMAGE_SUFFIX_AMD; [[ -n $RUNTIME_AMD ]] && RUNTIME=$RUNTIME_AMD; fi
 if [[ $RUNTIME == auto ]]; then
   if command -v apptainer > /dev/null; then RUNTIME=apptainer
   elif command -v singularity > /dev/null; then RUNTIME=singularity
   else die "neither apptainer nor singularity found"; fi
 fi
+command -v "$RUNTIME" > /dev/null || die "runtime '$RUNTIME' (run.conf) not found on $(hostname -s)"
 free_gb() { df --output=avail -BG "$1" 2>/dev/null | tail -1 | tr -dc 0-9; }
 commit=$(git -C "$REPO" rev-parse HEAD)
 dirty=0; [[ -n $(git -C "$REPO" status --porcelain --untracked-files=no) ]] && dirty=1
