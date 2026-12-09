@@ -35,3 +35,4 @@ matmul/direct_cutlass_kernel_fp16
 /captures/
 /lab/work/
 /runs/
+.pool/
