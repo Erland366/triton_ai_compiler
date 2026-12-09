@@ -18,7 +18,8 @@
 #   - runs right here, on this node: no srun. If $SLURM_JOB_ID is set (inside an allocation or an sbatch job), the
 #     log records it; nothing else depends on it;
 #   - private HOME and /tmp per run (PRIVATE_TMP_AMD / PRIVATE_TMP_NVIDIA=1): a folder under LOG_DIR, removed after;
-#   - log LOG_DIR/NAME.log, refused if it exists; first line: date, host, vendor, gpu, device, image, image SHA-256,
+#   - log LOG_DIR/NAME_<UTC time>.log (e.g. logs/fox_20261209T171530Z.log, so a NAME used again never overwrites
+#     or blocks an earlier run; its path is printed when the run starts); first line: date, host, vendor, gpu, device, image, image SHA-256,
 #     git commit, dirty flag, Slurm job; on NVIDIA a line with the GPU's name, UUID and driver version (nvidia-smi);
 #     then the full command. The image's SHA-256 is read from
 #     IMAGE.sif.sha256, computed and written once if missing or older than the image;
@@ -111,8 +112,8 @@ fi
 image_sha256=$( [[ -f $sif.sha256 ]] && cut -d' ' -f1 "$sif.sha256" || echo unknown)
 
 mkdir -p "$LOG_DIR"
-logfile="$LOG_DIR/$log.log"
-(( print )) || [[ ! -e $logfile ]] || die "$logfile exists; choose another --log name"
+logfile="$LOG_DIR/${log}_$(date -u +%Y%m%dT%H%M%SZ).log"
+(( print )) || [[ ! -e $logfile ]] || die "$logfile exists (same NAME started twice within one second); retry"
 cleanup() { local p; for p in "${CLEANUP[@]}"; do rm -rf "$p"; done; }
 trap cleanup EXIT
 home_flags=()
@@ -135,6 +136,7 @@ done
 cmd=("$RUNTIME" exec "${flags[@]}" "${envs[@]}" --pwd "${CONTAINER_PWD:-$REPO}" "$sif" "$@")
 
 if (( print )); then printf '%q ' "${cmd[@]}"; echo; exit 0; fi
+echo "log: ${logfile#"$REPO"/}" >&2
 { echo "# $(date -Is) host=$(hostname -s) vendor=$VENDOR gpu=$gpu device=$device image=$IMAGE image_sha256=$image_sha256 commit=$commit dirty=$dirty job=${job:-none}"
   [[ -n ${gpu_info:-} ]] && echo "# $gpu_info"
   printf '# %q ' "${cmd[@]}"; echo; } > "$logfile"

@@ -9,7 +9,7 @@
 #SBATCH --output=logs/capture_a100_%j.out
 # Reference capture of the BF16 kernels on one A100 (capture/run.py). It needs the image from check_a100.sbatch
 # and a clean checkout (tools/run.sh --clean refuses otherwise), and writes captures/a100-ref-<job>/ plus
-# logs/capture_a100_<job>.log (node, GPU name/UUID/driver, image SHA-256, commit). Submit from the repository root.
+# logs/capture_a100_<job>_<UTC time>.log (node, GPU name/UUID/driver, image SHA-256, commit). Submit from the repository root.
 # Extra arguments go to capture/run.py, for example --kernels to capture only some kernels:
 #
 #   mkdir -p logs && sbatch containers/capture_a100.sbatch
