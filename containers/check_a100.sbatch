@@ -17,4 +17,4 @@
 set -euo pipefail
 cd "${SLURM_SUBMIT_DIR:?error: submit this with sbatch}"
 [[ -f containers/triton-cu126.sif ]] || tools/build.sh triton-cu126
-tools/run.sh --gpu 0 --log "check_a100_$SLURM_JOB_ID" triton-cu126 python amd/check_bf16_kernels.py --repeats 20
+tools/run.sh --gpu 0 --log "check_a100_$SLURM_JOB_ID" --image triton-cu126 -- python amd/check_bf16_kernels.py --repeats 20

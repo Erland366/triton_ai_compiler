@@ -3,7 +3,7 @@
 #
 #   containers/agent_mi210.sh RUN_DIR LOGIN_DIR COMMAND [ARGS...]
 #
-# Same as: TAIC_RUN_DIR=RUN_DIR TAIC_LOGIN_DIR=LOGIN_DIR tools/run.sh --gpu $HIP_VISIBLE_DEVICES --log NAME agent-rocm
+# Same as: TAIC_RUN_DIR=RUN_DIR TAIC_LOGIN_DIR=LOGIN_DIR tools/run.sh --gpu $HIP_VISIBLE_DEVICES --log NAME --image agent-rocm --
 # COMMAND..., with NAME = agent_<RUN_DIR's name> (the log is logs/NAME_<UTC time>.log). The sandbox (read-only repository at /repo, RUN_DIR at
 # /runs, LOGIN_DIR at /login, --containall, --rocm, proxies passed in) is set in containers/run.conf; the log
 # (logs/NAME_<UTC time>.log) records the commit, dirty flag, image SHA-256, GPU and Slurm job. Network access is not limited:
@@ -15,4 +15,4 @@ set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 run_dir=$1 login_dir=$2; shift 2
 export TAIC_RUN_DIR="$run_dir" TAIC_LOGIN_DIR="$login_dir"
-exec "$repo/tools/run.sh" --gpu "$HIP_VISIBLE_DEVICES" --log "agent_$(basename "$(realpath "$run_dir")")" agent-rocm "$@"
+exec "$repo/tools/run.sh" --gpu "$HIP_VISIBLE_DEVICES" --log "agent_$(basename "$(realpath "$run_dir")")" --image agent-rocm -- "$@"
