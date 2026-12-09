@@ -110,7 +110,7 @@ Of the hour, 75% went to verification (22 runs, about 2 minutes each, since the 
 
 This is a plumbing check and one run of one model, so it says nothing yet about how well the method works.
 
-Evidence: `/vast/users/qirong.ho/erland/taic_runs/pilot-1h/20261124T131053Z_MatrixMultiplicationBF16OutputFloat32/` (untracked), code at commit `50997ef`, against `captures/a100-ref-381110`.
+Evidence: `runs/pilot-1h/20261124T131053Z_MatrixMultiplicationBF16OutputFloat32/` (untracked), code at commit `50997ef`, against `captures/a100-ref-381110`.
 
 ## F9: The second pilot found a bit-exact MatMul kernel (2026-11-25)
 
@@ -126,7 +126,7 @@ The candidate encodes, in LLVM IR written from scratch by the agent, a model of 
 
 Limits: one run of one model and prompt; tested only on the test inputs (16 development, 16 sealed, 2 special) at one shape; not yet tested on the held-out K=1024 shape; the candidate is far slower than native, so portability cost is not yet meaningful.
 
-Evidence: `/vast/users/qirong.ho/erland/taic_runs/pilot2-1h/20261125T060330Z_MatrixMultiplicationBF16OutputFloat32/candidates/002.llir` (sha256 prefix `be985ef326923b9d`, untracked), code at commit `111a195`, against `captures/a100-ref-381110`.
+Evidence: `runs/pilot2-1h/20261125T060330Z_MatrixMultiplicationBF16OutputFloat32/candidates/002.llir` (sha256 prefix `be985ef326923b9d`, untracked), code at commit `111a195`, against `captures/a100-ref-381110`.
 
 ## F10: The exact kernel's model also holds at the held-out shape K=1024 (2026-11-25)
 
@@ -136,7 +136,7 @@ Against capture `a100-ref-388901` (K=1024, its own inputs from different seeds, 
 
 So the model of A100's tensor-core accumulation that the agent found generalizes beyond the shape and inputs it was developed on. This tests the kernel, not the agent: the agent has not yet been run at K=1024.
 
-Evidence: `/vast/users/qirong.ho/erland/taic_runs/k1024-port/exact_k1024.llir` (sha256 prefix `bb0e3b3b7bddb3f0`, untracked; `diff` against `exact_k4096.llir` in the same folder shows the three lines), verified on `auh7-1b-gpu-240` GPU 2 with `taic_amd/verifier.py` at commit `110b240`.
+Evidence: `runs/k1024-port/exact_k1024.llir` (sha256 prefix `bb0e3b3b7bddb3f0`, untracked; `diff` against `exact_k4096.llir` in the same folder shows the three lines), verified on `auh7-1b-gpu-240` GPU 2 with `taic_amd/verifier.py` at commit `110b240`.
 
 ## F11: Three canonical runs, each exact within its first hour; the harness crashed on resume (2026-11-25, measured 2026-12-08)
 
@@ -156,7 +156,7 @@ The runs took different routes: runs 1 and 3 emulate the fixed-point accumulatio
 
 Held-out shape: run 1's kernel, ported to K=1024 by changing three lines of its active kernel function (A's row offset, the clamp on the prefetched group index, and the K-loop bound of 64 groups instead of 256), is exact against capture `a100-ref-388901`, sealed inputs included, at 14.05 ms. That is a second, independently found kernel whose arithmetic holds at the held-out shape (F10 was the first).
 
-Evidence: `/vast/users/qirong.ho/erland/taic_runs/canonical-r1` to `canonical-r3`, and `canonical-finals/` (untracked), which holds the three kernels, their re-measured reports, and `run1_candidate006_k1024.llir` (sha256 prefixes `07ef72fc1b9a38e3` for run 1's kernel, `b16c56e5841b0cfd` for its port). Re-measured on `auh7-1b-gpu-247` GPU 2 with the verifier at commit `c46a196`.
+Evidence: `runs/canonical-r1` to `canonical-r3`, and `canonical-finals/` (untracked), which holds the three kernels, their re-measured reports, and `run1_candidate006_k1024.llir` (sha256 prefixes `07ef72fc1b9a38e3` for run 1's kernel, `b16c56e5841b0cfd` for its port). Re-measured on `auh7-1b-gpu-247` GPU 2 with the verifier at commit `c46a196`.
 
 ## F12: A speed run made the exact kernel 1.42 times faster, then the agent stopped (2026-12-08)
 
@@ -172,7 +172,7 @@ So the agent cut the exact kernel's time by 30% (1.42 times faster). It is still
 
 The run stopped after 2.63 of its 12 active hours, because the agent kept ending its turn: the harness resumes it up to 20 times when time remains, and from the sixth session on it mostly replied without trying anything new. Its last experiment, running both column halves of a tile in one pass, was exact but no faster (40.30 ms), and it named candidate 62 its best. So this measures how far one agent run got before it judged itself done, not how far 12 hours could go.
 
-Evidence: `/vast/users/qirong.ho/erland/taic_runs/speed-r1/20261208T100002Z_MatrixMultiplicationBF16OutputFloat32/` with its `claude_transcripts/` and `history/` (206 changes, all 118 checks matching the saved candidates), and `canonical-finals/speed_candidate062.llir` (sha256 prefix `05894579765c712d`) and `speed_candidate062_k1024.llir` (`3cbd46483e159186`), all untracked. Re-measured on `auh7-1b-gpu-247` GPU 2 with the verifier at commit `c6d9cc7`.
+Evidence: `runs/speed-r1/20261208T100002Z_MatrixMultiplicationBF16OutputFloat32/` with its `claude_transcripts/` and `history/` (206 changes, all 118 checks matching the saved candidates), and `canonical-finals/speed_candidate062.llir` (sha256 prefix `05894579765c712d`) and `speed_candidate062_k1024.llir` (`3cbd46483e159186`), all untracked. Re-measured on `auh7-1b-gpu-247` GPU 2 with the verifier at commit `c6d9cc7`.
 
 ## F13: Three more kernels; two matched with the unchanged setup, GELU needed NVIDIA's erf code (2026-12-08)
 
@@ -193,4 +193,4 @@ One run per kernel of the F9 to F11 setup, unchanged (native AMD Triton's LLVM I
 
 Limits: one run per kernel and setup; the GELU comparison is one run with the reference against one without; the reference changes what the agent knows, so that result belongs to a different setup from the others.
 
-Evidence: run folders `/vast/users/qirong.ho/erland/taic_runs/kernels-reduction/`, `kernels-matmul-bf16/`, `kernels-gelu-fp32/`, and `runs/gelu-fp32-libdevice/` (with `nv_erff.ll`), each with `claude_transcripts/` and `history/`; kernels and re-measured reports in `canonical-finals/`: `reduction_best.llir` (`6f951a4093490ed0`), `matmul_bf16_candidate046.llir` (`c3e357b50497129f`), `gelu_fp32_libdevice_candidate013.llir` (`6b50f0f50bed4ff6`). All untracked. Re-measured on `auh7-1b-gpu-247` GPU 2.
+Evidence: run folders `runs/kernels-reduction/`, `kernels-matmul-bf16/`, `kernels-gelu-fp32/`, and `gelu-fp32-libdevice/` (with `nv_erff.ll`), each with `claude_transcripts/` and `history/`; kernels and re-measured reports in `canonical-finals/`: `reduction_best.llir` (`6f951a4093490ed0`), `matmul_bf16_candidate046.llir` (`c3e357b50497129f`), `gelu_fp32_libdevice_candidate013.llir` (`6b50f0f50bed4ff6`). All untracked. Re-measured on `auh7-1b-gpu-247` GPU 2.
