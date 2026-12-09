@@ -23,8 +23,9 @@
 #   pool.sh runners [--pool P]           live runners (node, pool, GPUs, shared/whole, pid, since); dead ones flagged
 #   pool.sh requeue [--dead|--force] NAME [--pool P]   run a finished or failed job again; --dead also frees a job
 #                                        whose runner died (allocation ended: no heartbeat for $HB_STALE s);
-#                                        --force skips every check. The old log is kept as NAME.<time>.log
+#                                        --force skips every check. Every run of a job has its own log
 #   pool.sh remove NAME [--pool P]       drop a job that has not started
+#   pool.sh log NAME [--pool P]          print the path of the job's log (e.g. tail -f "$(pool.sh log NAME)")
 #   pool.sh stop [--pool P]              runners take no new job and exit when their running jobs end (unstop: undo)
 #   pool.sh run GPU_LIST [POOL] [--whole] the runner loop itself (start uses it); by hand, detached on the node:
 #       ssh NODE "cd /path/to/project && setsid -f bash tools/pool.sh run 0,1 main \
@@ -43,12 +44,13 @@
 #             a path or glob (relative to the project root) that exists
 # Records: .pool/POOL.claims/NAME/{runner,alive,exit} (alive = heartbeat, touched every 30 s while the job
 # runs), .pool/POOL.ok/NAME on success, .pool/POOL.events (one line per
-# start/end), job output in $LOG_DIR/NAME.log. A claim is an atomic mkdir, safe across nodes on NFS.
+# start/end), job output in $LOG_DIR/NAME_<UTC time>.log (its path in .pool/POOL.claims/NAME/log; pool.sh log NAME
+# prints it). A claim is an atomic mkdir, safe across nodes on NFS.
 # Runners: .pool/runners/POOL__HOST__PID.runner (host pid pool GPUs since; heartbeat every 30 s, removed on exit).
 #
 # Optional project settings in .pool/config.sh (sourced by every command):
 #   SETUP="source env.sh"    run in the job's shell before COMMAND (its output goes to the job log)
-#   LOG_DIR=.pool/logs       where NAME.log goes
+#   LOG_DIR=.pool/logs       where the jobs' logs (NAME_<UTC time>.log) go
 #   STALL=2400               seconds of log silence that `watch` reports as a stall
 #   HB_STALE=180             seconds without a heartbeat after which a claimed job counts as orphaned
 # Stop runners with `pool.sh stop`, not kill: a killed runner leaves its job orphaned.
@@ -107,6 +109,10 @@ busy_gpus() {  # GPU_LIST -> prints those this node's rocm-smi / nvidia-smi show
       | awk -F', *' '{print $1, $2; if ($4 > 0) print $1, int(100 * $3 / $4)}'
   fi | awk -v want="$want" '$2 > 5 && index(want, "," $1 ",") {print $1}' | sort -un | paste -sd, -
 }
+job_log() {  # POOL NAME -> path of the job's latest log (recorded at its start; older pool.sh: LOG_DIR/NAME.log)
+  local c="$POOL_DIR/$1.claims/$2"
+  if [[ -f $c/log ]]; then cat "$c/log"; elif [[ -f $LOG_DIR/$2.log ]]; then echo "$LOG_DIR/$2.log"; fi
+}
 state_of() {  # POOL NAME AFTER -> prints the job's state
   local c="$POOL_DIR/$1.claims/$2" age
   if [[ -f $c/exit ]]; then echo "done exit $(cat "$c/exit")"
@@ -158,16 +164,18 @@ watch)
       if [[ -f $c/exit ]]; then
         settled=$((settled + 1)); code=$(cat "$c/exit")
         if [[ $code != 0 ]] && ! grep -qxF "$name" "$seen"; then
-          echo "$name" >> "$seen"; echo "FAILED $name (exit $code) at $(now); last lines of $LOG_DIR/$name.log:"
-          tail -5 "$LOG_DIR/$name.log" 2>/dev/null | cut -c1-240; exit 0
+          lf=$(job_log "$pool" "$name")
+          echo "$name" >> "$seen"; echo "FAILED $name (exit $code) at $(now); last lines of ${lf:-its log}:"
+          [[ -n $lf ]] && tail -5 "$lf" 2>/dev/null | cut -c1-240; exit 0
         fi
       elif [[ -d $c ]]; then
         age=$(hb_age "$c")
         if [[ -n $age ]] && (( age > HB_STALE )) && ! grep -qxF "orphan:$name" "$seen"; then
           echo "orphan:$name" >> "$seen"; echo "ORPHANED $name: no heartbeat for ${age}s at $(now) (runner or allocation gone)"; exit 0
         fi
-        if [[ -f $LOG_DIR/$name.log ]]; then
-          age=$(( $(date +%s) - $(stat -c %Y "$LOG_DIR/$name.log") ))
+        lf=$(job_log "$pool" "$name")
+        if [[ -n $lf && -f $lf ]]; then
+          age=$(( $(date +%s) - $(stat -c %Y "$lf") ))
           (( age > STALL )) && { echo "STALL $name: log silent for ${age}s at $(now)"; exit 0; }
         fi
       else
@@ -192,7 +200,8 @@ requeue)
       echo "$name still has a fresh heartbeat (${age}s ago); it is running, not requeued"; exit 1
     fi
   fi
-  [[ -f $LOG_DIR/$name.log ]] && mv "$LOG_DIR/$name.log" "$LOG_DIR/$name.$(date -u +%Y%m%dT%H%M%S).log"
+  # each run has its own time-stamped log, so nothing to move; a log from an older pool.sh (NAME.log) is kept aside
+  [[ -f $LOG_DIR/$name.log ]] && mv "$LOG_DIR/$name.log" "$LOG_DIR/${name}_$(date -u +%Y%m%dT%H%M%SZ)-old.log"
   rm -rf "$c" "$POOL_DIR/$pool.ok/$name"
   [[ -f $POOL_DIR/$pool.seen ]] && { grep -vxF -e "$name" -e "orphan:$name" "$POOL_DIR/$pool.seen" > "$POOL_DIR/$pool.seen.tmp"; mv "$POOL_DIR/$pool.seen.tmp" "$POOL_DIR/$pool.seen"; }
   echo "$(now) requeue $name ($mode_q)" >> "$POOL_DIR/$pool.events"; echo "requeued $name"; exit 0 ;;
@@ -250,6 +259,10 @@ runners)
   done < <(runner_records "$pool")
   (( n )) || echo "no runners${pool:+ in pool $pool}"
   exit 0 ;;
+log)
+  name=${1:?log needs a job NAME}; pool=${POOL_OPT:-${2:-main}}
+  lf=$(job_log "$pool" "$name"); [[ -n $lf ]] || { echo "error: $name has no log yet (not started?)" >&2; exit 1; }
+  echo "$lf"; exit 0 ;;
 stop)   pool=${POOL_OPT:-${1:-main}}; touch "$POOL_DIR/$pool.stop"; echo "stop requested for pool $pool"; exit 0 ;;
 unstop) pool=${POOL_OPT:-${1:-main}}; rm -f "$POOL_DIR/$pool.stop"; echo "stop file removed for pool $pool"; exit 0 ;;
 run) ;;
@@ -269,7 +282,8 @@ echo "$(hostname -s) $$ $pool $gpus $(now) $mode" > "$rec"
 rhb=$!
 trap 'kill $rhb 2>/dev/null; rm -f "$rec"' EXIT
 run_job() {  # NAME GPU_LIST COUNT COMMAND: run one claimed job to its end, with a heartbeat, its log and exit record
-  local name=$1 g=$2 n=$3 cmd=$4 me=$BASHPID c="$POOL_DIR/$pool.claims/$1" code hb
+  local name=$1 g=$2 n=$3 cmd=$4 me=$BASHPID c="$POOL_DIR/$pool.claims/$1" code hb lf
+  lf="$LOG_DIR/${name}_$(date -u +%Y%m%dT%H%M%SZ).log"; echo "$lf" > "$c/log"
   echo "$(hostname) GPUs ${g:-none} since $(now)" > "$c/runner"
   ev "start $name on $(hostname) GPUs ${g:-none}"
   touch "$c/alive"
@@ -277,7 +291,7 @@ run_job() {  # NAME GPU_LIST COUNT COMMAND: run one claimed job to its end, with
   hb=$!
   ( export CUDA_VISIBLE_DEVICES=$g HIP_VISIBLE_DEVICES=$g POOL_GPUS=$n POOL_JOB=$name
     [[ -n $SETUP ]] && eval "$SETUP"
-    eval "$cmd" ) > "$LOG_DIR/$name.log" 2>&1 < /dev/null
+    eval "$cmd" ) > "$lf" 2>&1 < /dev/null
   code=$?
   kill $hb 2>/dev/null; wait $hb 2>/dev/null
   [[ $code == 0 ]] && touch "$POOL_DIR/$pool.ok/$name"
