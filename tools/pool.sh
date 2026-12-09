@@ -22,9 +22,9 @@
 #   pool.sh run GPU_LIST [POOL]          the runner loop itself (start uses it); by hand, detached on the node:
 #       ssh NODE "cd /path/to/project && setsid -f bash tools/pool.sh run 0,1 main \
 #                 >> .pool/runners/main_NODE_g0-1.log 2>&1 < /dev/null"
-#     (ssh into a node where you hold a Slurm job lands inside that job. Don't start runners under srun: Slurm
-#     kills a step's processes when the step ends.) One runner per GPU group; the number of runners is the limit
-#     on parallel jobs.
+#     (Don't start runners under srun: Slurm kills a step's processes when the step ends. A runner started over ssh
+#     is not part of your Slurm job on every cluster, so stop runners before the allocation ends.) One runner per
+#     GPU group; the number of runners is the limit on parallel jobs.
 #
 # Queue file .pool/POOL.txt, one job per line, in priority order (blank lines and # comments skipped):
 #   NAME  GPUS  AFTER  COMMAND...

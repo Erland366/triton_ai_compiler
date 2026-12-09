@@ -12,13 +12,8 @@
 #     CUDA_VISIBLE_DEVICES; that entry is resolved to its UUID with nvidia-smi and passed as CUDA_VISIBLE_DEVICES;
 #   - clean environment (--cleanenv): only the variables below and the project's ENV list reach the command;
 #     HF_HUB_OFFLINE=1 unless the project sets ENV itself;
-#   - Slurm, per vendor (SLURM_MODE_AMD / SLURM_MODE_NVIDIA):
-#       wrap     inside the allocation already ($SLURM_JOB_ID set): run directly; otherwise run as a step of it,
-#                srun --jobid=J --overlap -n1, where J is $RUN_JOBID (or the project's JOBID_VAR), else the job
-#                this process belongs to (an ssh session into a node where you hold a job is adopted into it:
-#                /proc/self/cgroup names job_J); refuses if those disagree or none is found;
-#       require  must be inside the allocation ($SLURM_JOB_ID set);
-#       none     no Slurm handling;
+#   - runs right here, on this node: no srun. If $SLURM_JOB_ID is set (inside an allocation or an sbatch job), the
+#     log records it; nothing else depends on it;
 #   - private HOME and /tmp per run (PRIVATE_TMP_AMD / PRIVATE_TMP_NVIDIA=1): a folder under LOG_DIR, removed after;
 #   - log LOG_DIR/NAME.log, refused if it exists; first line: date, host, vendor, gpu, device, image, image SHA-256,
 #     git commit, dirty flag, Slurm job; second line: the full command. The image's SHA-256 is read from
@@ -26,8 +21,8 @@
 #   - the commit and dirty flag also reach the command as ${GIT_ENV_PREFIX}_GIT_COMMIT / _GIT_DIRTY.
 # Project settings: containers/run.conf (bash, committed), sourced with REPO, IMAGE and VENDOR set. It may set
 #   IMAGE_DIR (containers) LOG_DIR (logs) IMAGE_SUFFIX_AMD ("") IMAGE_SUFFIX_NVIDIA ("") RUNTIME (auto)
-#   ROCM (0: never --rocm) SLURM_MODE_AMD (wrap) SLURM_MODE_NVIDIA (require) PRIVATE_TMP_AMD (0)
-#   PRIVATE_TMP_NVIDIA (1) GIT_ENV_PREFIX (RUN) JOBID_VAR ("") ENV=(K=V ...) BINDS=(SRC[:DST] ...)
+#   ROCM (0: never --rocm) PRIVATE_TMP_AMD (0) PRIVATE_TMP_NVIDIA (1) GIT_ENV_PREFIX (RUN) ENV=(K=V ...)
+#   BINDS=(SRC[:DST] ...)
 #   EXTRA_FLAGS=(...) CONTAINER_PWD (REPO: the folder the command starts in, inside the container) and a function
 #   pre_run that may change any of these and add to CLEANUP (paths removed after the run).
 set -euo pipefail
@@ -55,7 +50,7 @@ elif nvidia-smi -L > /dev/null 2>&1; then VENDOR=nvidia
 else die "no AMD (/dev/kfd) or NVIDIA (nvidia-smi) GPU on $(hostname -s); set RUN_VENDOR to override"; fi
 
 IMAGE_DIR=containers LOG_DIR=logs IMAGE_SUFFIX_AMD="" IMAGE_SUFFIX_NVIDIA="" RUNTIME=auto ROCM=0
-SLURM_MODE_AMD=wrap SLURM_MODE_NVIDIA=require PRIVATE_TMP_AMD=0 PRIVATE_TMP_NVIDIA=1 GIT_ENV_PREFIX=RUN JOBID_VAR=""
+PRIVATE_TMP_AMD=0 PRIVATE_TMP_NVIDIA=1 GIT_ENV_PREFIX=RUN
 ENV=(HF_HUB_OFFLINE=1) BINDS=() EXTRA_FLAGS=() CLEANUP=() CONTAINER_PWD=""
 pre_run() { :; }
 conf="$REPO/containers/run.conf"
@@ -63,8 +58,8 @@ conf="$REPO/containers/run.conf"
 [[ $IMAGE_DIR == /* ]] || IMAGE_DIR="$REPO/$IMAGE_DIR"
 [[ $LOG_DIR == /* ]] || LOG_DIR="$REPO/$LOG_DIR"
 
-if [[ $VENDOR == amd ]]; then suffix=$IMAGE_SUFFIX_AMD slurm=$SLURM_MODE_AMD private=$PRIVATE_TMP_AMD
-else suffix=$IMAGE_SUFFIX_NVIDIA slurm=$SLURM_MODE_NVIDIA private=$PRIVATE_TMP_NVIDIA; fi
+if [[ $VENDOR == amd ]]; then suffix=$IMAGE_SUFFIX_AMD private=$PRIVATE_TMP_AMD
+else suffix=$IMAGE_SUFFIX_NVIDIA private=$PRIVATE_TMP_NVIDIA; fi
 sif="$IMAGE_DIR/$IMAGE$suffix.sif"
 [[ -f $sif ]] || die "$sif not found"
 if [[ $RUNTIME == auto ]]; then
@@ -87,24 +82,7 @@ else
   gpu_env=(CUDA_VISIBLE_DEVICES=$device)
 fi
 
-# Slurm
-job=${SLURM_JOB_ID:-} wrap=()
-case $slurm in
-  none) ;;
-  require) [[ -n $job ]] || die "not inside a Slurm allocation (\$SLURM_JOB_ID unset); run on the allocated node" ;;
-  wrap)
-    if [[ -z $job ]]; then
-      named=${RUN_JOBID:-}; [[ -z $named && -n $JOBID_VAR ]] && named=${!JOBID_VAR:-}
-      adopted=$(grep -o 'job_[0-9]*' "${RUN_CGROUP_FILE:-/proc/self/cgroup}" 2>/dev/null | head -1 | cut -d_ -f2 || true)
-      if [[ -n $named && -n $adopted && $named != "$adopted" ]]; then
-        die "job $named was named, but this process belongs to job $adopted; unset one"
-      fi
-      job=${named:-$adopted}
-      [[ -n $job ]] || die "no Slurm job: not inside one, none named (RUN_JOBID${JOBID_VAR:+ or $JOBID_VAR}), none in /proc/self/cgroup"
-      wrap=(srun --jobid="$job" --overlap -n1)
-    fi ;;
-  *) die "SLURM_MODE must be wrap, require or none, got '$slurm'" ;;
-esac
+job=${SLURM_JOB_ID:-}
 
 # Provenance
 commit=$(git -C "$REPO" rev-parse HEAD)
@@ -138,7 +116,7 @@ envs=()
 for e in "${gpu_env[@]}" "${ENV[@]}" "${GIT_ENV_PREFIX}_GIT_COMMIT=$commit" "${GIT_ENV_PREFIX}_GIT_DIRTY=$dirty"; do
   envs+=(--env "$e")
 done
-cmd=("${wrap[@]}" "$RUNTIME" exec "${flags[@]}" "${envs[@]}" --pwd "${CONTAINER_PWD:-$REPO}" "$sif" "$@")
+cmd=("$RUNTIME" exec "${flags[@]}" "${envs[@]}" --pwd "${CONTAINER_PWD:-$REPO}" "$sif" "$@")
 
 if (( print )); then printf '%q ' "${cmd[@]}"; echo; exit 0; fi
 { echo "# $(date -Is) host=$(hostname -s) vendor=$VENDOR gpu=$gpu device=$device image=$IMAGE image_sha256=$image_sha256 commit=$commit dirty=$dirty job=${job:-none}"
