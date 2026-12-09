@@ -14,5 +14,5 @@
 #   mkdir -p logs && sbatch containers/probe_a100.sbatch
 set -euo pipefail
 cd "${SLURM_SUBMIT_DIR:?error: submit this with sbatch}"
-tools/run.sh --clean --gpu 0 --log "probe_a100_$SLURM_JOB_ID" triton-cu126 \
+tools/run.sh --clean --gpu 0 --log "probe_a100_$SLURM_JOB_ID" --image triton-cu126 -- \
   python -m probes.subnormal --out "logs/subnormal_a100_$SLURM_JOB_ID.json"

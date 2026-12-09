@@ -1,7 +1,9 @@
 #!/bin/bash
 # build.sh: build the project's Apptainer/Singularity images the same way in every project.
 #
-#   tools/build.sh [--force] NAME...      build containers/NAME.def into containers/NAME.sif, in the order given
+#   tools/build.sh [--force] --image NAME [--image NAME2 ...]   build containers/NAME.def into containers/NAME.sif,
+#                                                                in the order given
+#   tools/build.sh [--force] NAME...      (older form, still works)
 #   tools/build.sh --print NAME...        show each recipe, image and build command; build nothing
 #
 # For each NAME (the same name tools/run.sh takes):
@@ -26,6 +28,7 @@ while (( $# )); do
   case $1 in
     --force) force=1; shift ;;
     --print) print=1; shift ;;
+    --image) names+=("${2:?--image needs a name}"); shift 2 ;;
     -h|--help) awk 'NR > 1 && /^#/ {sub(/^# ?/, ""); print; next} NR > 1 {exit}' "$0"; exit 0 ;;
     -*) echo "error: unknown option $1" >&2; exit 2 ;;
     *) names+=("$1"); shift ;;

@@ -2,7 +2,8 @@
 # run.sh: run one command inside one of the project's Apptainer/Singularity images, on one GPU, the same way on AMD
 # and NVIDIA nodes, with a log that is never overwritten and the run's provenance in it.
 #
-#   tools/run.sh --gpu N --log NAME IMAGE COMMAND [ARGS...]
+#   tools/run.sh --gpu N --log NAME --image IMAGE -- COMMAND [ARGS...]
+#   tools/run.sh --gpu N --log NAME IMAGE COMMAND [ARGS...]      (older form, still works)
 #   tools/run.sh --print ...        print the container command instead of running it (no log written)
 #   tools/run.sh --clean ...        refuse to run with uncommitted changes (e.g. for reference runs)
 #
@@ -36,28 +37,31 @@
 #   pre_run that may change any of these and add to CLEANUP (paths removed after the run).
 set -euo pipefail
 
-gpu="" log="" print=0 clean=0
+gpu="" log="" print=0 clean=0 IMAGE=""
 while (( $# )); do
   case $1 in
     --gpu) gpu=${2:-}; shift 2 ;;
     --log) log=${2:-}; shift 2 ;;
     --print) print=1; shift ;;
     --clean) clean=1; shift ;;
+    --image) IMAGE=${2:-}; shift 2 ;;
+    --) shift; break ;;
     -h|--help) awk 'NR > 1 && /^#/ {sub(/^# ?/, ""); print; next} NR > 1 {exit}' "$0"; exit 0 ;;
     *) break ;;
   esac
 done
 die() { echo "error: $*" >&2; exit 1; }
-smi() {  # nvidia-smi with a time limit: a faulty GPU can make it hang
+smi() {  # nvidia-smi with a time limit; a hang or a failure stops the run with the reason (a faulty or missing GPU)
   local out rc
   out=$(timeout "${RUN_SMI_TIMEOUT:-30}" nvidia-smi "$@" 2>&1); rc=$?
-  (( rc == 124 )) && die "nvidia-smi did not answer within ${RUN_SMI_TIMEOUT:-30} s on $(hostname -s); a GPU there may be faulty"
-  printf '%s\n' "$out"; return $rc
+  (( rc == 124 )) && die "nvidia-smi did not answer within ${RUN_SMI_TIMEOUT:-30} s on $(hostname -s); a GPU there may be faulty; avoid this node (sbatch --exclude=$(hostname -s))"
+  (( rc != 0 )) && die "nvidia-smi failed (exit $rc) on $(hostname -s): $(tr '\n' ' ' <<< "$out" | cut -c1-200); this job may see no working GPU; avoid this node (sbatch --exclude=$(hostname -s))"
+  printf '%s\n' "$out"
 }
-[[ $# -ge 2 && -n $gpu && -n $log ]] || { awk 'NR > 1 && /^#/ {sub(/^# ?/, ""); print; next} NR > 1 {exit}' "$0"; exit 2; }
+if [[ -z $IMAGE && $# -ge 1 ]]; then IMAGE=$1; shift; [[ ${1:-} == -- ]] && shift; fi
+[[ $# -ge 1 && -n $gpu && -n $log && -n $IMAGE ]] || { awk 'NR > 1 && /^#/ {sub(/^# ?/, ""); print; next} NR > 1 {exit}' "$0"; exit 2; }
 [[ $gpu =~ ^[0-9]+$ ]] || die "--gpu must be one GPU index"
 [[ $log =~ ^[A-Za-z0-9._+-]+$ ]] || die "--log NAME must be letters, digits, . _ + -"
-IMAGE=$1; shift
 
 if REPO=$(git rev-parse --show-toplevel 2>/dev/null); then has_git=1
 else has_git=0; REPO=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd); fi
