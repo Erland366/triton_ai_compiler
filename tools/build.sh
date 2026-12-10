@@ -19,7 +19,9 @@
 #     NAME<suffix>.frozen.txt next to the recipe (commit it);
 #   - the whole build output goes to LOG_DIR/build_NAME_<UTC time>.log as well.
 # Project settings: containers/run.conf (the file run.sh reads). Besides IMAGE_DIR, LOG_DIR, the suffixes and
-# RUNTIME / RUNTIME_AMD / RUNTIME_NVIDIA, build.sh reads BUILD_MIN_TMP_GB (40) and FROZEN_PATH (/opt/locks/frozen.txt; empty = none), and calls a
+# RUNTIME / RUNTIME_AMD / RUNTIME_NVIDIA, build.sh reads BUILD_MIN_TMP_GB (40), FROZEN_PATH (/opt/locks/frozen.txt; empty =
+# none) and BUILD_EMPTY_TMP (0; 1 binds an empty folder at /tmp during the build, since a --fakeroot build otherwise
+# sees the host's /tmp), and calls a
 # function pre_build (with NAME, VENDOR, REPO set) that may set DEF (the recipe), SIF (the image), FROZEN_PATH and
 # add to BUILD_ARGS (e.g. --build-arg CUDA_TAG=cu126).
 set -euo pipefail
@@ -43,7 +45,7 @@ elif [[ -e /dev/kfd ]]; then VENDOR=amd
 elif nvidia-smi -L > /dev/null 2>&1; then VENDOR=nvidia
 else die "no AMD (/dev/kfd) or NVIDIA (nvidia-smi) GPU on $(hostname -s); set RUN_VENDOR to override"; fi
 IMAGE_DIR=containers LOG_DIR=logs IMAGE_SUFFIX_AMD="" IMAGE_SUFFIX_NVIDIA="" RUNTIME=auto RUNTIME_AMD="" RUNTIME_NVIDIA=""
-BUILD_MIN_TMP_GB=40
+BUILD_MIN_TMP_GB=40 BUILD_EMPTY_TMP=0
 pre_build() { :; }
 conf="$REPO/containers/run.conf"
 IMAGE=""  # run.conf may refer to IMAGE (run.sh sets it); build.sh uses NAME
@@ -73,7 +75,7 @@ for NAME in "${names[@]}"; do
   [[ -f $DEF ]] || die "$DEF not found"
   if (( print )); then
     printf '%s: %s -> %s; package list %s\n  ' "$NAME" "${DEF#"$REPO"/}" "${SIF#"$REPO"/}" "${FROZEN_PATH:-none}"
-    printf '%q ' "$RUNTIME" build --fakeroot --force "${BUILD_ARGS[@]}" "${SIF#"$REPO"/}.partial" "${DEF#"$REPO"/}"; echo
+    printf '%q ' "$RUNTIME" build --fakeroot --force $( (( BUILD_EMPTY_TMP )) && echo --bind EMPTY_DIR:/tmp) "${BUILD_ARGS[@]}" "${SIF#"$REPO"/}.partial" "${DEF#"$REPO"/}"; echo
     continue
   fi
   [[ ! -e $SIF || $force == 1 ]] || die "$SIF exists; --force replaces it (past runs record its SHA-256 in their logs)"
@@ -85,7 +87,9 @@ for NAME in "${names[@]}"; do
   build_tmp=$(mktemp -d "$tmp_base/build-$NAME.XXXXXX")
   log="$LOG_DIR/build_${NAME}_$(date -u +%Y%m%dT%H%M%S).log"
   partial="$SIF.partial"
-  cmd=("$RUNTIME" build --fakeroot --force "${BUILD_ARGS[@]}" "$partial" "$DEF")
+  tmp_bind=()
+  if (( BUILD_EMPTY_TMP )); then mkdir -p "$build_tmp/empty-tmp"; tmp_bind=(--bind "$build_tmp/empty-tmp:/tmp"); fi
+  cmd=("$RUNTIME" build --fakeroot --force "${tmp_bind[@]}" "${BUILD_ARGS[@]}" "$partial" "$DEF")
   echo "# $(date -Is) host=$(hostname -s) vendor=$VENDOR commit=$commit dirty=$dirty tmp=$build_tmp" > "$log"
   printf '# %q ' "${cmd[@]}" >> "$log"; echo >> "$log"
   echo "building $NAME: $(basename "$DEF") -> $(basename "$SIF") (log $log)"
