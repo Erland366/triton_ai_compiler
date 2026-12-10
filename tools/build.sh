@@ -14,14 +14,17 @@
 #     never leaves a broken image; the old image stays until then;
 #   - temporary files in RAM (/dev/shm) when it has BUILD_MIN_TMP_GB free (--fakeroot cannot use NFS for them), else
 #     node-local /tmp, else it stops; removed afterwards. Download cache: IMAGE_DIR/.build-cache;
+#   - the recipe gets its own empty /tmp in that scratch space (BUILD_PRIVATE_TMP=1, the default), so an image never
+#     depends on, or picks up, files lying in the node's /tmp;
 #   - writes NAME.sif.sha256 (what run.sh records), NAME.sif.build.txt (date, node, runtime, recipe and its SHA-256,
 #     build arguments, git commit and dirty flag), and, if the image holds FROZEN_PATH, the installed package list as
 #     NAME<suffix>.frozen.txt next to the recipe (commit it);
 #   - the whole build output goes to LOG_DIR/build_NAME_<UTC time>.log as well.
 # Project settings: containers/run.conf (the file run.sh reads). Besides IMAGE_DIR, LOG_DIR, the suffixes and
 # RUNTIME / RUNTIME_AMD / RUNTIME_NVIDIA, build.sh reads BUILD_MIN_TMP_GB (40), FROZEN_PATH (/opt/locks/frozen.txt; empty =
-# none) and BUILD_EMPTY_TMP (0; 1 binds an empty folder at /tmp during the build, since a --fakeroot build otherwise
-# sees the host's /tmp), and calls a
+# none) and BUILD_PRIVATE_TMP (1: the recipe gets its own empty /tmp, a folder in the build's scratch space removed
+# afterwards; 0: it sees the node's /tmp, which a --fakeroot build otherwise shows it; BUILD_EMPTY_TMP is the older
+# name), and calls a
 # function pre_build (with NAME, VENDOR, REPO set) that may set DEF (the recipe), SIF (the image), FROZEN_PATH and
 # add to BUILD_ARGS (e.g. --build-arg CUDA_TAG=cu126).
 set -euo pipefail
@@ -45,11 +48,13 @@ elif [[ -e /dev/kfd ]]; then VENDOR=amd
 elif nvidia-smi -L > /dev/null 2>&1; then VENDOR=nvidia
 else die "no AMD (/dev/kfd) or NVIDIA (nvidia-smi) GPU on $(hostname -s); set RUN_VENDOR to override"; fi
 IMAGE_DIR=containers LOG_DIR=logs IMAGE_SUFFIX_AMD="" IMAGE_SUFFIX_NVIDIA="" RUNTIME=auto RUNTIME_AMD="" RUNTIME_NVIDIA=""
-BUILD_MIN_TMP_GB=40 BUILD_EMPTY_TMP=0
+BUILD_MIN_TMP_GB=40 BUILD_PRIVATE_TMP=1 BUILD_EMPTY_TMP=""
 pre_build() { :; }
 conf="$REPO/containers/run.conf"
 IMAGE=""  # run.conf may refer to IMAGE (run.sh sets it); build.sh uses NAME
 [[ -f $conf ]] && { source "$conf" || true; }  # a final false test in run.conf is not an error
+[[ -n $BUILD_EMPTY_TMP ]] && BUILD_PRIVATE_TMP=$BUILD_EMPTY_TMP   # older name (v2.2.0)
+[[ $BUILD_PRIVATE_TMP == [01] ]] || die "BUILD_PRIVATE_TMP must be 0 or 1, got '$BUILD_PRIVATE_TMP'"
 [[ $IMAGE_DIR == /* ]] || IMAGE_DIR="$REPO/$IMAGE_DIR"
 [[ $LOG_DIR == /* ]] || LOG_DIR="$REPO/$LOG_DIR"
 if [[ $VENDOR == nvidia ]]; then suffix=$IMAGE_SUFFIX_NVIDIA; [[ -n $RUNTIME_NVIDIA ]] && RUNTIME=$RUNTIME_NVIDIA
@@ -75,7 +80,7 @@ for NAME in "${names[@]}"; do
   [[ -f $DEF ]] || die "$DEF not found"
   if (( print )); then
     printf '%s: %s -> %s; package list %s\n  ' "$NAME" "${DEF#"$REPO"/}" "${SIF#"$REPO"/}" "${FROZEN_PATH:-none}"
-    printf '%q ' "$RUNTIME" build --fakeroot --force $( (( BUILD_EMPTY_TMP )) && echo --bind EMPTY_DIR:/tmp) "${BUILD_ARGS[@]}" "${SIF#"$REPO"/}.partial" "${DEF#"$REPO"/}"; echo
+    printf '%q ' "$RUNTIME" build --fakeroot --force $( (( BUILD_PRIVATE_TMP )) && echo --bind PRIVATE_TMP:/tmp) "${BUILD_ARGS[@]}" "${SIF#"$REPO"/}.partial" "${DEF#"$REPO"/}"; echo
     continue
   fi
   [[ ! -e $SIF || $force == 1 ]] || die "$SIF exists; --force replaces it (past runs record its SHA-256 in their logs)"
@@ -88,7 +93,7 @@ for NAME in "${names[@]}"; do
   log="$LOG_DIR/build_${NAME}_$(date -u +%Y%m%dT%H%M%S).log"
   partial="$SIF.partial"
   tmp_bind=()
-  if (( BUILD_EMPTY_TMP )); then mkdir -p "$build_tmp/empty-tmp"; tmp_bind=(--bind "$build_tmp/empty-tmp:/tmp"); fi
+  if (( BUILD_PRIVATE_TMP )); then mkdir -p "$build_tmp/private-tmp"; tmp_bind=(--bind "$build_tmp/private-tmp:/tmp"); fi
   cmd=("$RUNTIME" build --fakeroot --force "${tmp_bind[@]}" "${BUILD_ARGS[@]}" "$partial" "$DEF")
   echo "# $(date -Is) host=$(hostname -s) vendor=$VENDOR commit=$commit dirty=$dirty tmp=$build_tmp" > "$log"
   printf '# %q ' "${cmd[@]}" >> "$log"; echo >> "$log"
