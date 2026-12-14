@@ -18,6 +18,6 @@ set -euo pipefail
 cd "${SLURM_SUBMIT_DIR:?error: submit this with sbatch}"
 mkdir -p captures
 tools/run.sh --clean --gpu 0 --log "capture_a100_$SLURM_JOB_ID" --image triton-cu126 -- \
-  python -m capture.run --name "a100-ref-$SLURM_JOB_ID" --out captures "$@"
+  python -m ptx_gym.capture.run --name "a100-ref-$SLURM_JOB_ID" --out captures "$@"
 cp containers/triton-cu126.sif.sha256 "captures/a100-ref-$SLURM_JOB_ID/image.sha256"
 du -sh "captures/a100-ref-$SLURM_JOB_ID"

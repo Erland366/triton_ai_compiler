@@ -2,6 +2,8 @@
 
 Measured results, newest last. Each entry names its evidence so it can be rechecked. Plans and decisions live in [`research-plan.md`](research-plan.md).
 
+Harness versions: the agent findings F8 to F13 used the separate package `taic_amd/` (commits up to `c0929dc`, run as `python -m taic_amd.agent`). From 2026-12-14 the agent runs as `python -m agent --target amd --loop tools --provider claude-code` on the merged code of [ADR 0003](adr/0003-merge-amd-work-into-ptx-gym-and-client.md); the seven exact kernels of F9 to F13 gave the same reports under its evaluator, but later runs count as a new harness version.
+
 ## F1: `atomic_add` ReductionSum does not repeat on either vendor (2026-11-08)
 
 With more than two tiles per row, the order in which tiles add into the output changes from launch to launch, and so do the bits. At block sizes 1024 and 32, 19 of 19 repeat launches differed on both A100 and MI210. At block size 2048 (two tiles), 0 of 19 differed, as expected, since one addition gives the same result in either order. A one-tile-per-row version repeated on both vendors at 4, 8 and 16 warps.

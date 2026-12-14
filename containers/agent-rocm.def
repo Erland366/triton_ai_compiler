@@ -3,7 +3,7 @@ From: ubuntu:22.04
 
 # Image the AMD agent runs in on MI210 (docs/adr/0002-restricted-claude-code-agent.md),
 # built by containers/build-agent.sh. Python packages match amd/requirements-rocm.txt
-# plus the agent's taic_amd/requirements.txt. The GPU comes from the host at run time
+# plus the client's amd/requirements-client.txt. The GPU comes from the host at run time
 # (apptainer --rocm); the ROCm libraries come from the torch wheel.
 
 %labels
@@ -12,7 +12,7 @@ From: ubuntu:22.04
 
 %files
     ../amd/requirements-rocm.txt /opt/locks/requirements-rocm.txt
-    ../taic_amd/requirements.txt /opt/locks/requirements-agent.txt
+    ../amd/requirements-client.txt /opt/locks/requirements-client.txt
 
 %post
     set -eu
@@ -39,9 +39,9 @@ From: ubuntu:22.04
     UV_PYTHON_INSTALL_DIR=/opt/python /opt/uv/uv venv --python 3.12 /opt/venv
     export UV_CONCURRENT_DOWNLOADS=2 UV_HTTP_TIMEOUT=300
     /opt/uv/uv pip install --python /opt/venv/bin/python --no-cache --index-strategy unsafe-best-match \
-        -r /opt/locks/requirements-rocm.txt -r /opt/locks/requirements-agent.txt
+        -r /opt/locks/requirements-rocm.txt -r /opt/locks/requirements-client.txt
     /opt/uv/uv pip freeze --python /opt/venv/bin/python > /opt/locks/frozen.txt
-    /opt/venv/bin/python -c "import torch, triton, claude_agent_sdk; assert torch.version.hip, 'torch has no ROCm'; print('torch', torch.__version__, 'hip', torch.version.hip, 'triton', triton.__version__, 'sdk', claude_agent_sdk.__version__)"
+    /opt/venv/bin/python -c "import torch, triton, claude_agent_sdk, anthropic, openai, orjson; assert torch.version.hip, 'torch has no ROCm'; print('torch', torch.__version__, 'hip', torch.version.hip, 'triton', triton.__version__, 'sdk', claude_agent_sdk.__version__)"
     gcc --version | head -1
 
 %environment

@@ -1,6 +1,6 @@
 """Replay an agent run into a git repository: one commit per change the agent made.
 
-    python -m taic_amd.history RUN_DIR [--force]
+    python -m utils.history RUN_DIR [--force]
 
 Reads Claude Code's transcripts in RUN_DIR/claude_transcripts/ and writes
 RUN_DIR/history/, a git repository with one file, candidate.<stage>. The first commit
@@ -100,11 +100,11 @@ def starting_code(run_dir, stage):
 
 
 def replay(run_dir, force):
-    stage = (
-        "amdgcn"
-        if any((run_dir / "native").glob("*.amdgcn"))
-        and not any((run_dir / "candidates").glob("*.llir"))
-        else "llir"
+    trace = (run_dir / "trace.jsonl").read_text().splitlines()
+    stage = next(
+        json.loads(line)["stage"]
+        for line in trace
+        if json.loads(line)["event"] == "start"
     )
     name = f"candidate.{stage}"
     repo = run_dir / "history"

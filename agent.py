@@ -800,10 +800,63 @@ def parse_args():
     parser.add_argument("--model", help="Model to use; defaults depend on --provider.")
     parser.add_argument(
         "--provider",
-        choices=("openai", "anthropic", "openrouter"),
+        choices=("openai", "anthropic", "openrouter", "claude-code"),
         default="openai",
-        help="LLM API provider to use.",
+        help=(
+            "LLM API provider to use. claude-code drives Claude Code on the user's "
+            "subscription through the Agent SDK, inside the agent container."
+        ),
     )
+    parser.add_argument(
+        "--target",
+        choices=("nvidia", "amd"),
+        default="nvidia",
+        help="GPU vendor the candidate runs on.",
+    )
+    parser.add_argument(
+        "--loop",
+        choices=("fixed", "tools"),
+        default="fixed",
+        help=(
+            "fixed: the code decides the steps (generate, repair, improve). "
+            "tools: the model decides, using read_candidate, apply_patch, "
+            "quick_check, verify and reset on one candidate file."
+        ),
+    )
+    parser.add_argument(
+        "--stage",
+        choices=("ptx", "llir", "amdgcn"),
+        default="ptx",
+        help="Compiler stage the candidate is written at. AMD: llir or amdgcn.",
+    )
+    tools_group = parser.add_argument_group(
+        "tool-driven loop", "Options for --loop tools (bit equality with a capture)."
+    )
+    tools_group.add_argument(
+        "--capture", type=Path, help="Reference capture folder, under captures/."
+    )
+    tools_group.add_argument(
+        "--hours", type=float, default=12.0, help="Active hours, excluding pauses."
+    )
+    tools_group.add_argument("--max-turns", type=int)
+    tools_group.add_argument("--max-sessions", type=int, default=20)
+    tools_group.add_argument("--verify-timeout", type=int, default=600)
+    tools_group.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Check the tools on the native kernel without a model.",
+    )
+    tools_group.add_argument(
+        "--start-candidate",
+        type=Path,
+        help="Start from this exact kernel instead of native Triton's.",
+    )
+    tools_group.add_argument(
+        "--reference-file",
+        type=Path,
+        help="A document appended to the task prompt as reference material.",
+    )
+    tools_group.add_argument("--reference-title", default="Reference material")
     parser.add_argument("--max-tool-rounds", type=int, default=3)
     parser.add_argument(
         "--max-budget",
@@ -841,7 +894,10 @@ def parse_args():
         default=2,
         help="Maximum outer LLM repair attempts per failed candidate.",
     )
-    parser.add_argument("--reasoning-effort", default="max")
+    parser.add_argument(
+        "--reasoning-effort",
+        help="Defaults to high for claude-code and max for the other providers.",
+    )
     parser.add_argument(
         "--trace-path",
         type=Path,
@@ -861,16 +917,52 @@ def parse_args():
     return parser.parse_args()
 
 
+def check_combination(args):
+    """Fail on option combinations that are not implemented, before any work."""
+    if args.target == "amd" and args.stage == "ptx":
+        raise SystemExit("error: AMD runs need --stage llir or --stage amdgcn.")
+    if args.target == "nvidia" and args.stage != "ptx":
+        raise SystemExit("error: NVIDIA runs use --stage ptx.")
+    if args.loop == "tools":
+        if args.provider != "claude-code":
+            raise SystemExit("error: --loop tools needs --provider claude-code.")
+        if args.target != "amd":
+            raise SystemExit(
+                "error: --loop tools checks bit equality, which ptx_gym's "
+                "bit-equality evaluator implements only for AMD so far."
+            )
+        if args.capture is None:
+            raise SystemExit("error: --loop tools needs --capture.")
+    elif args.provider == "claude-code" or args.target == "amd":
+        raise SystemExit(
+            "error: the fixed loop supports only NVIDIA PTX with the openai, "
+            "anthropic and openrouter providers so far; use --loop tools."
+        )
+
+
 def main():
     args = parse_args()
+    check_combination(args)
     model = (
         args.model
         or {
             "openai": "gpt-6-astra",
             "anthropic": "claude-opus-4-8",
             "openrouter": "google/gemini-3.8-flash",
+            "claude-code": "claude-opus-5-5",
         }[args.provider]
     )
+    if args.reasoning_effort is None:
+        args.reasoning_effort = "high" if args.provider == "claude-code" else "max"
+    if args.loop == "tools":
+        from utils.tools_loop import run_tools_loop
+
+        args.model = model
+        result = run_tools_loop(args)
+        print(json.dumps(result, indent=2))
+        if result["stopped"].startswith("crashed"):
+            raise SystemExit(1)
+        return
     print(
         run_agent_loop(
             args.kernel,

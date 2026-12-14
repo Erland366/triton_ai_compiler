@@ -23,8 +23,7 @@ from pathlib import Path
 import torch
 import triton
 import triton.language as tl
-
-from capture.run import environment
+from ptx_gym.capture.run import environment
 
 SIZE = 32
 INSTRUCTION = re.compile(

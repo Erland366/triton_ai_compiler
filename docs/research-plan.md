@@ -46,7 +46,7 @@ The input counts, the 12 hours, and the two weeks are judgment calls with no mea
 The user approves steps 3, 4, and 7 before they run. Steps 1 to 4 are done.
 
 1. Establish code injection on AMD and pin a ROCm environment on MI210. Done on 2026-11-06 with no Triton patch: `amd/check_injection.py` injects at the `llir` and `amdgcn` stages through `TRITON_KERNEL_OVERRIDE`, on one small kernel. Candidate runs must set `TRITON_ALWAYS_COMPILE=1`, because the default cache returned a stale kernel after a file was edited.
-2. Write the BF16 kernels as standalone files in `bf16_kernels/`, using stock Triton 3.6.0 on A100 and `triton-rocm` 3.6.0 on MI210. PTX Gym's patched Triton is not used. Written on 2026-11-06 and sanity-checked on MI210 only with `amd/check_bf16_kernels.py`, not yet on A100.
+2. Write the BF16 kernels as standalone files in `bf16_kernels/` (moved on 2026-12-14 to `ptx_gym/kernels/bf16/`, byte-identical; ADR 0003), using stock Triton 3.6.0 on A100 and `triton-rocm` 3.6.0 on MI210. PTX Gym's patched Triton is not used. Written on 2026-11-06 and sanity-checked on MI210 only with `amd/check_bf16_kernels.py`, not yet on A100.
 3. Capture test inputs and references on A100 through a Slurm job, then repeat on H200 in its container. Move captures through the Mac with `sha256sum` checks.
 4. Measure native AMD against the references.
 5. In parallel (decided 2026-11-24): the agent pipeline is built (the Triton AI Compiler's loop adapted to AMD, the bit-comparison verifier as its tool, and the container), while the user works through the learning lab, then the probe and the emulation baseline. Findings from the hand-written work go into the agent's prompts.

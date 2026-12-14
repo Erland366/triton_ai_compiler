@@ -11,9 +11,8 @@ import sys
 
 import torch
 import triton
+from ptx_gym.kernels.bf16 import KERNELS
 from triton.runtime.errors import OutOfResources
-
-from bf16_kernels import KERNELS
 
 SEED = 0
 SMALL_MATMUL = {"block_m": 32, "block_n": 32, "block_k": 32, "num_warps": 4}

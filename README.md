@@ -185,8 +185,55 @@ python -m agent MatrixMultiplicationFloat16 \
 | `--max-tool-rounds` | `3` | Tool-call rounds per model turn. |
 | `--max-repair-attempts` | `2` | Repair attempts per failed candidate. |
 | `--max-budget` | none | Stop starting new requests once the run's cost reaches this many USD. |
-| `--reasoning-effort` | `max` | OpenAI reasoning effort. |
+| `--reasoning-effort` | `max`; `high` for `claude-code` | Reasoning effort. |
 | `--trace-path` | `output_traces` | Where the per-run trace directory is created. |
+
+### Target, stage and loop
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--target` | `nvidia` | `nvidia` or `amd`: the GPU the candidate runs on. |
+| `--stage` | `ptx` | The compiler stage the candidate is written at: `ptx` on NVIDIA, `llir` (LLVM IR) or `amdgcn` (AMD assembly) on AMD. |
+| `--loop` | `fixed` | `fixed`: the code decides the steps (generate, repair, improve), as above. `tools`: the model decides, using five tools on one candidate file. |
+| `--provider claude-code` | | Claude Code on your own subscription, through the Claude Agent SDK. Needs no API key; run it only inside the agent container (`containers/agent_mi210.sh`). |
+
+Implemented so far: the fixed loop on NVIDIA PTX with the `openai`,
+`anthropic` and `openrouter` providers, and the tool-driven loop on AMD
+(`--stage llir` or `amdgcn`) with `claude-code`. Other combinations stop with
+an error before any work.
+
+The tool-driven loop scores candidates by bit equality with a stored A100
+capture (`ptx_gym.BitEqualityEvaluator`): only a candidate whose output bytes
+all match counts, and speed counts only for those. Its tools:
+
+| Tool | What it does |
+| --- | --- |
+| `read_candidate` | Shows numbered lines of the current candidate. |
+| `apply_patch` | Applies a unified diff to the current candidate. |
+| `quick_check` | Runs four development inputs once each; never counts as exact. |
+| `verify` | Runs every development, special and sealed input twice and compares with the capture; measures latency if exact. |
+| `reset` | Makes an earlier verified candidate current again. |
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--capture` | required | The reference capture folder, for example `captures/a100-ref-381110`. |
+| `--hours` | `12` | Active hours; waits for a usage limit to reset do not count. |
+| `--max-sessions` | `20` | Times the agent is restarted after ending its turn. |
+| `--max-turns` | none | Turns per session. |
+| `--verify-timeout` | `600` | Seconds per check. |
+| `--start-candidate` | none | Start from this exact kernel instead of native Triton's; it must verify as exact. |
+| `--reference-file` | none | A document appended to the first message, under `--reference-title`. |
+| `--dry-run` | | Check the tools on the native kernel without a model. |
+
+```bash
+HIP_VISIBLE_DEVICES=0 containers/agent_mi210.sh runs/my-run /path/to/login \
+  python -m agent GELUBF16OutputFloat32 --target amd --stage llir --loop tools \
+  --provider claude-code --capture /repo/captures/a100-ref-381110 \
+  --trace-path /runs --hours 4
+```
+
+To replay a run's changes as git history, run `python -m utils.history RUN_DIR`
+on the host.
 
 ### Skills and checks
 

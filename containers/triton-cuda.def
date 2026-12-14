@@ -29,7 +29,7 @@ From: ubuntu:22.04
         --index-url https://download.pytorch.org/whl/{{ CUDA_TAG }} \
         --extra-index-url https://pypi.org/simple \
         --index-strategy unsafe-best-match \
-        "torch==2.10.0+{{ CUDA_TAG }}" triton==3.6.0 numpy==2.5.4
+        "torch==2.10.0+{{ CUDA_TAG }}" triton==3.6.0 numpy==2.5.4 tqdm==4.70.1
     /opt/uv/uv pip freeze --python /opt/venv/bin/python > /opt/locks/frozen.txt
     gcc --version | head -1
     test -f "$(/opt/venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["include"])')/Python.h"

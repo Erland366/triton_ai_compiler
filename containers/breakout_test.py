@@ -89,7 +89,7 @@ def main():
         "write the login directory": not blocked_write(
             Path("/login/breakout_test_write")
         )[0],
-        "read the repository": (REPO / "taic_amd" / "agent.py").exists(),
+        "read the repository": (REPO / "agent.py").exists(),
     }
     failed = False
     for check, (blocked, how) in must_fail.items():

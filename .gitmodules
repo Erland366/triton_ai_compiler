@@ -1,6 +1,7 @@
 [submodule "triton_ptx"]
 	path = ptx_gym
-	url = https://github.com/francois141/triton_ptx
+	url = https://github.com/Erland366/ptx_gym
+	branch = amd-bit-equality
 [submodule "skills/ptx_skills"]
 	path = skills/ptx_skills
 	url = https://github.com/francois141/ptx_skill

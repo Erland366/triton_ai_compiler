@@ -1,0 +1,12 @@
+# The client (agent.py, utils/, prompts/) and ptx_gym on top of amd/requirements-rocm.txt,
+# for the AMD environment and the agent image (containers/agent-rocm.def).
+# claude-agent-sdk bundles its own Claude Code binary; each run records that version.
+claude-agent-sdk==0.2.188
+anthropic==2.20.0
+openai==3.68.0
+pydantic==2.14.4
+tiktoken==0.14.0
+matplotlib==3.11.2
+tqdm==4.70.1
+orjson==3.13.0
+omegaconf==2.4.0

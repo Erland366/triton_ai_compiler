@@ -15,11 +15,10 @@ from pathlib import Path
 
 import torch
 import triton
-
-from bf16_kernels import KERNELS
-from capture.compare import compare_values
-from capture.inputs import test_inputs
-from capture.run import raw_bytes, to_device
+from ptx_gym.capture.compare import compare_values
+from ptx_gym.capture.inputs import test_inputs
+from ptx_gym.capture.run import raw_bytes, to_device
+from ptx_gym.kernels.bf16 import KERNELS
 
 KERNEL_NAMES = (
     "MatrixMultiplicationBF16OutputBF16",
