@@ -3,6 +3,10 @@
 The tool-driven loop (--loop tools) gives the model five tools on this session:
 read_candidate, apply_patch, quick_check, verify and reset. Every verified and
 quick-checked candidate is saved in the run folder with its report.
+
+With skills enabled (--enable-amdgpu-skill), two read-only tools are added,
+list_skill_files and read_skill_file, as in the original's OpenRouter path; they read
+only files inside the enabled skill folders.
 """
 
 import asyncio
@@ -17,8 +21,55 @@ from ptx_gym.evaluation.bit_equality_verifier import summary
 
 SERVER_NAME = "taic"
 TOOL_NAMES = ("read_candidate", "apply_patch", "quick_check", "verify", "reset")
-ALLOWED_TOOLS = tuple(f"mcp__{SERVER_NAME}__{name}" for name in TOOL_NAMES)
+SKILL_TOOL_NAMES = ("list_skill_files", "read_skill_file")
 MAX_LINES_PER_READ = 400
+MAX_SKILL_FILES_LISTED = 500
+SKILL_DIRECTORIES = {
+    "amdgpu": Path(__file__).resolve().parents[1]
+    / "skills"
+    / "ptx_skills"
+    / "amdgpu_skill",
+}
+
+
+def allowed_tools(skills):
+    names = TOOL_NAMES + (SKILL_TOOL_NAMES if skills else ())
+    return tuple(f"mcp__{SERVER_NAME}__{name}" for name in names)
+
+
+def skill_directory(skill, skills):
+    if skill not in skills:
+        raise ValueError(f"Unknown skill {skill!r}; available: {sorted(skills)}.")
+    return skills[skill].resolve()
+
+
+def list_skill_files(skills, skill, path_prefix=""):
+    root = skill_directory(skill, skills)
+    if Path(path_prefix).is_absolute() or ".." in Path(path_prefix).parts:
+        raise ValueError("path_prefix must be a relative path within the skill.")
+    files = sorted(
+        str(path.relative_to(root))
+        for path in root.rglob("*")
+        if path.is_file() and str(path.relative_to(root)).startswith(path_prefix)
+    )
+    shown = files[:MAX_SKILL_FILES_LISTED]
+    more = len(files) - len(shown)
+    tail = f"\n... {more} more; narrow path_prefix." if more else ""
+    return f"{skill}: {len(files)} files\n" + "\n".join(shown) + tail
+
+
+def read_skill_file(skills, skill, path, start_line=1, end_line=None):
+    root = skill_directory(skill, skills)
+    candidate = (root / path).resolve()
+    if not candidate.is_relative_to(root):
+        raise ValueError("Skill paths must stay within the skill.")
+    if not candidate.is_file():
+        raise ValueError(f"Skill file not found: {path}")
+    lines = candidate.read_text(encoding="utf-8").splitlines()
+    start = max(1, start_line)
+    end = min(len(lines), end_line or len(lines), start + MAX_LINES_PER_READ - 1)
+    shown = "\n".join(f"{n:6d}  {lines[n - 1]}" for n in range(start, end + 1))
+    return f"{skill}/{path}: lines {start}-{end} of {len(lines)}\n{shown}"
 
 
 def detail(report):
@@ -48,8 +99,14 @@ def rank(report):
 
 
 class CandidateSession:
-    def __init__(self, run_dir, evaluator, stage, start_text):
+    def __init__(self, run_dir, evaluator, stage, start_text, skills=None):
         self.run_dir, self.evaluator, self.stage = run_dir, evaluator, stage
+        self.skills = dict(skills or {})
+        for name, directory in self.skills.items():
+            if not (directory / "SKILL.md").is_file():
+                raise FileNotFoundError(
+                    f"Skill {name!r} has no SKILL.md in {directory}."
+                )
         self.candidate_name = f"candidate.{stage}"
         self.current = start_text
         self.verified = {}
@@ -119,6 +176,20 @@ class CandidateSession:
         self.log("quick_check", number=number, summary=summary(report))
         return f"Quick check {number}: {detail(report)}"
 
+    def read_skill(self, action, args):
+        if action == "list":
+            text = list_skill_files(
+                self.skills, args["skill"], args.get("path_prefix") or ""
+            )
+        else:
+            text = read_skill_file(
+                self.skills, args["skill"], args["path"],
+                args.get("start_line") or 1, args.get("end_line"),
+            )  # fmt: skip
+        self.log("skill_" + action, skill=args["skill"],
+                 path=args.get("path") or args.get("path_prefix") or "")  # fmt: skip
+        return text
+
     def reset(self, candidate_id):
         if candidate_id not in self.verified:
             raise ValueError(
@@ -157,4 +228,16 @@ def build_server(session):
         tool("reset", "Make an earlier verified candidate current again.", {"candidate_id": int})(
             text_result(lambda a: session.reset(a["candidate_id"]))),
     ]  # fmt: skip
+    if session.skills:
+        names = ", ".join(sorted(session.skills))
+        tools += [
+            tool("list_skill_files",
+                 f"List the reference files of a skill ({names}), optionally under a path prefix.",
+                 {"skill": str, "path_prefix": str})(
+                text_result(lambda a: session.read_skill("list", a))),
+            tool("read_skill_file",
+                 "Read numbered lines of one skill file returned by list_skill_files.",
+                 {"skill": str, "path": str, "start_line": int, "end_line": int})(
+                text_result(lambda a: session.read_skill("read", a))),
+        ]  # fmt: skip
     return create_sdk_mcp_server(name=SERVER_NAME, version="1.0.0", tools=tools)

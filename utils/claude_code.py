@@ -30,7 +30,7 @@ from claude_agent_sdk import (
     ToolUseBlock,
 )
 
-from utils.candidate_session import ALLOWED_TOOLS, SERVER_NAME, build_server
+from utils.candidate_session import SERVER_NAME, allowed_tools, build_server
 
 SDK_VERSION = claude_agent_sdk.__version__
 DEFAULT_LIMIT_WAIT = 30 * 60
@@ -111,7 +111,7 @@ async def run_one_session(session, options, prompt, clock):
                 if isinstance(message, SystemMessage) and message.subtype == "init":
                     tools = message.data.get("tools") or []
                     session.log("init", tools=tools, model=message.data.get("model"))
-                    unexpected = sorted(set(tools) - set(ALLOWED_TOOLS))
+                    unexpected = sorted(set(tools) - set(allowed_tools(session.skills)))
                     if unexpected:
                         session.log("unexpected_tools", tools=unexpected)
                         await client.interrupt()

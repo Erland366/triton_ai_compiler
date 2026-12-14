@@ -224,6 +224,7 @@ all match counts, and speed counts only for those. Its tools:
 | `--start-candidate` | none | Start from this exact kernel instead of native Triton's; it must verify as exact. |
 | `--reference-file` | none | A document appended to the first message, under `--reference-title`. |
 | `--dry-run` | | Check the tools on the native kernel without a model. |
+| `--enable-amdgpu-skill` | off | Add two read-only tools, `list_skill_files` and `read_skill_file`, over LLVM's AMDGPU documentation in `skills/ptx_skills/amdgpu_skill/` (LLVM IR, `llvm.amdgcn.*` intrinsics, gfx90a assembly, at the LLVM commit Triton 3.6 builds against). Runs with it are a different setup from runs without. |
 
 ```bash
 HIP_VISIBLE_DEVICES=0 containers/agent_mi210.sh runs/my-run /path/to/login \

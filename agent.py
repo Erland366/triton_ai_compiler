@@ -857,6 +857,15 @@ def parse_args():
         help="A document appended to the task prompt as reference material.",
     )
     tools_group.add_argument("--reference-title", default="Reference material")
+    tools_group.add_argument(
+        "--enable-amdgpu-skill",
+        action="store_true",
+        help=(
+            "Give the model LLVM's AMDGPU documentation (skills/ptx_skills/"
+            "amdgpu_skill) through list_skill_files and read_skill_file. Off by "
+            "default: runs with it are a different setup."
+        ),
+    )
     parser.add_argument("--max-tool-rounds", type=int, default=3)
     parser.add_argument(
         "--max-budget",

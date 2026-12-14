@@ -15,8 +15,17 @@ from ptx_gym.evaluation.bit_equality_verifier import BitEqualityEvaluator, summa
 from ptx_gym.kernels.bf16 import KERNELS
 
 from prompts.bit_equality import SYSTEM_PROMPT, exact_start_prompt, task_prompt
-from utils.candidate_session import CandidateSession, detail
+from utils.candidate_session import SKILL_DIRECTORIES, CandidateSession, detail
 from utils.claude_code import SDK_VERSION, Clock, run_sessions, save_transcripts
+
+SKILL_PROMPT = """
+## Reference documentation
+
+`list_skill_files` and `read_skill_file` read the {names} skill: LLVM's own
+documentation for the AMDGPU backend, LLVM IR, the `llvm.amdgcn.*` intrinsics, and
+gfx90a assembly, at the LLVM commit this Triton builds against. Read its `SKILL.md`
+first; it says which folder answers which question.
+""".strip()
 
 
 def continue_prompt(session):
@@ -51,7 +60,11 @@ def run_tools_loop(args):
         if args.start_candidate.suffix != f".{args.stage}":
             raise ValueError(f"--start-candidate must be a .{args.stage} file.")
         start_text = args.start_candidate.read_text()
-    session = CandidateSession(run_dir, evaluator, args.stage, start_text)
+    skills = {"amdgpu": SKILL_DIRECTORIES["amdgpu"]} if args.enable_amdgpu_skill else {}
+    session = CandidateSession(run_dir, evaluator, args.stage, start_text, skills)
+    system_prompt = SYSTEM_PROMPT
+    if skills:
+        system_prompt += "\n\n" + SKILL_PROMPT.format(names=", ".join(sorted(skills)))
     settings = {
         "model": args.model,
         "effort": args.reasoning_effort,
@@ -63,7 +76,8 @@ def run_tools_loop(args):
                 hours=args.hours, dry_run=args.dry_run, native=summary(native),
                 start_candidate=str(args.start_candidate),
                 reference_file=str(args.reference_file),
-                reference_title=args.reference_title)  # fmt: skip
+                reference_title=args.reference_title,
+                skills=sorted(skills))  # fmt: skip
     start_summary = detail(native)
     if args.start_candidate is not None:
         print(session.verify())
@@ -90,7 +104,7 @@ def run_tools_loop(args):
         try:
             stopped = asyncio.run(
                 run_sessions(
-                    session, settings, SYSTEM_PROMPT, prompt, clock,
+                    session, settings, system_prompt, prompt, clock,
                     lambda: continue_prompt(session),
                 )
             )  # fmt: skip
