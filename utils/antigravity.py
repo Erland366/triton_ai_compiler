@@ -246,6 +246,21 @@ class IsolatedAgyHome:
             )
             + "\n"
         )
+        tool_signatures = [
+            '- `read_candidate`: `{"start_line": int, "end_line": int}`',
+            '- `apply_patch`: `{"patch": str}`',
+            "- `quick_check`: `{}`",
+            "- `verify`: `{}`",
+            '- `reset`: `{"candidate_id": int}`',
+        ]
+        if "list_skill_files" in self.allowed_names:
+            tool_signatures += [
+                '- `list_skill_files`: `{"skill": str, "path_prefix": str}`',
+                (
+                    '- `read_skill_file`: `{"skill": str, "path": str, '
+                    '"start_line": int, "end_line": int}`'
+                ),
+            ]
         agent_doc = (
             "---\n"
             "name: taic\n"
@@ -253,7 +268,10 @@ class IsolatedAgyHome:
             "---\n\n"
             f"{self.system_prompt}\n\n"
             "All built-in shell, file, web, and subagent tools are disabled. "
-            f"Use only the `{SERVER_NAME}` MCP tools.\n"
+            f"Use only `call_mcp_tool` on server `{SERVER_NAME}` with these "
+            "exact argument schemas (do not try to `read_file` schema files):\n"
+            + "\n".join(tool_signatures)
+            + "\n"
         )
         (cfg_dir / "agents" / "taic.md").write_text(agent_doc)
         return self
