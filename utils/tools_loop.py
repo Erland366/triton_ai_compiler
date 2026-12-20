@@ -9,6 +9,8 @@ candidate with its report, native/, result.json, and claude_transcripts/.
 
 import asyncio
 import json
+import secrets
+import time
 from datetime import UTC, datetime
 
 from ptx_gym.evaluation.bit_equality_verifier import BitEqualityEvaluator, summary
@@ -16,7 +18,27 @@ from ptx_gym.kernels.bf16 import KERNELS
 
 from prompts.bit_equality import SYSTEM_PROMPT, exact_start_prompt, task_prompt
 from utils.candidate_session import SKILL_DIRECTORIES, CandidateSession, detail
-from utils.claude_code import SDK_VERSION, Clock, run_sessions, save_transcripts
+
+
+class Clock:
+    """Active time: wall time minus the time spent waiting out usage limits."""
+
+    def __init__(self, hours):
+        self.budget = hours * 3600
+        self.started = time.monotonic()
+        self.paused = 0.0
+
+    def active(self):
+        return time.monotonic() - self.started - self.paused
+
+    def remaining(self):
+        return self.budget - self.active()
+
+    async def pause_until(self, resets_at):
+        began = time.monotonic()
+        await asyncio.sleep(max(60.0, resets_at - time.time() + 60.0))
+        self.paused += time.monotonic() - began
+
 
 SKILL_PROMPT = """
 ## Reference documentation
@@ -49,7 +71,7 @@ def run_tools_loop(args):
     evaluator = BitEqualityEvaluator(
         KERNELS[args.kernel], capture=capture, timeout=args.verify_timeout
     )
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    stamp = f"{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}_{secrets.token_hex(3)}"
     run_dir = (args.trace_path / f"{stamp}_{args.kernel}").resolve()
     native_dir = run_dir / "native"
     native = evaluator.score_file(dump_native=native_dir)
@@ -71,10 +93,18 @@ def run_tools_loop(args):
         "max_turns": args.max_turns,
         "max_sessions": args.max_sessions,
     }
-    session.log("start", sdk=SDK_VERSION, kernel=args.kernel, capture=manifest["name"],
-                stage=args.stage, model=args.model, effort=args.reasoning_effort,
-                hours=args.hours, dry_run=args.dry_run, native=summary(native),
-                start_candidate=str(args.start_candidate),
+    if args.provider == "antigravity":
+        from utils import antigravity as provider_mod
+
+        sdk_version = "dry_run" if args.dry_run else provider_mod.agy_version()
+    else:
+        from utils import claude_code as provider_mod
+
+        sdk_version = provider_mod.SDK_VERSION
+    session.log("start", provider=args.provider, sdk=sdk_version, kernel=args.kernel,
+                capture=manifest["name"], stage=args.stage, model=args.model,
+                effort=args.reasoning_effort, hours=args.hours, dry_run=args.dry_run,
+                native=summary(native), start_candidate=str(args.start_candidate),
                 reference_file=str(args.reference_file),
                 reference_title=args.reference_title,
                 skills=sorted(skills))  # fmt: skip
@@ -102,18 +132,20 @@ def run_tools_loop(args):
         print(session.verify())
     else:
         try:
-            stopped = asyncio.run(
-                run_sessions(
+            outcome = asyncio.run(
+                provider_mod.run_sessions(
                     session, settings, system_prompt, prompt, clock,
                     lambda: continue_prompt(session),
                 )
             )  # fmt: skip
+            stopped = outcome[0] if isinstance(outcome, tuple) else outcome
         except BaseException as exc:  # noqa: BLE001 - record every stop in result.json
             stopped = f"crashed: {type(exc).__name__}: {exc}"[:500]
             session.log("crashed", error=stopped)
     best = session.verified.get(session.best_id)
     result = {
         "run_dir": str(run_dir),
+        "provider": args.provider,
         "stopped": stopped,
         "active_seconds": clock.active(),
         "paused_seconds": clock.paused,
@@ -123,6 +155,14 @@ def run_tools_loop(args):
         "best_summary": summary(best[1]) if best else None,
         "native_summary": summary(native),
     }
-    result["claude_transcripts"] = save_transcripts(run_dir)
+    if args.provider == "antigravity":
+        transcript_dir = run_dir / "antigravity_transcripts"
+        result["antigravity_transcripts"] = (
+            sorted(p.name for p in transcript_dir.glob("*.jsonl"))
+            if transcript_dir.is_dir()
+            else []
+        )
+    else:
+        result["claude_transcripts"] = provider_mod.save_transcripts(run_dir)
     (run_dir / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     return result

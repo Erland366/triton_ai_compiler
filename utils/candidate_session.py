@@ -32,9 +32,12 @@ SKILL_DIRECTORIES = {
 }
 
 
+def allowed_tool_names(skills):
+    return TOOL_NAMES + (SKILL_TOOL_NAMES if skills else ())
+
+
 def allowed_tools(skills):
-    names = TOOL_NAMES + (SKILL_TOOL_NAMES if skills else ())
-    return tuple(f"mcp__{SERVER_NAME}__{name}" for name in names)
+    return tuple(f"mcp__{SERVER_NAME}__{name}" for name in allowed_tool_names(skills))
 
 
 def skill_directory(skill, skills):
@@ -241,3 +244,89 @@ def build_server(session):
                 text_result(lambda a: session.read_skill("read", a))),
         ]  # fmt: skip
     return create_sdk_mcp_server(name=SERVER_NAME, version="1.0.0", tools=tools)
+
+
+def build_mcp_server(session):
+    """Expose CandidateSession tools over MCPServer for Streamable HTTP clients."""
+    from mcp.server.mcpserver import MCPServer
+
+    server = MCPServer(SERVER_NAME)
+
+    @server.tool(
+        name="read_candidate",
+        description="Show numbered lines of the current candidate.",
+    )
+    async def read_candidate(start_line: int, end_line: int) -> str:
+        return await asyncio.to_thread(session.read, start_line, end_line)
+
+    @server.tool(
+        name="apply_patch",
+        description="Apply a unified diff to the current candidate.",
+    )
+    async def apply_patch(patch: str) -> str:
+        return await asyncio.to_thread(session.apply_patch, patch)
+
+    @server.tool(
+        name="quick_check",
+        description=(
+            "Fast check of the current candidate on four inputs; never counts as exact."
+        ),
+    )
+    async def quick_check() -> str:
+        return await asyncio.to_thread(session.quick_check)
+
+    @server.tool(
+        name="verify",
+        description="Compile, run, and compare the current candidate with A100.",
+    )
+    async def verify() -> str:
+        return await asyncio.to_thread(session.verify)
+
+    @server.tool(
+        name="reset",
+        description="Make an earlier verified candidate current again.",
+    )
+    async def reset(candidate_id: int) -> str:
+        return await asyncio.to_thread(session.reset, candidate_id)
+
+    if session.skills:
+        names = ", ".join(sorted(session.skills))
+
+        @server.tool(
+            name="list_skill_files",
+            description=(
+                f"List the reference files of a skill ({names}), "
+                "optionally under a path prefix."
+            ),
+        )
+        async def list_skill_files_tool(skill: str, path_prefix: str = "") -> str:
+            return await asyncio.to_thread(
+                session.read_skill,
+                "list",
+                {"skill": skill, "path_prefix": path_prefix},
+            )
+
+        @server.tool(
+            name="read_skill_file",
+            description=(
+                "Read numbered lines of one skill file returned by list_skill_files."
+            ),
+        )
+        async def read_skill_file_tool(
+            skill: str,
+            path: str,
+            start_line: int = 1,
+            end_line: int | None = None,
+        ) -> str:
+            return await asyncio.to_thread(
+                session.read_skill,
+                "read",
+                {
+                    "skill": skill,
+                    "path": path,
+                    "start_line": start_line,
+                    "end_line": end_line,
+                },
+            )
+
+    return server

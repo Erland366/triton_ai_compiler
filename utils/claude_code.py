@@ -45,26 +45,6 @@ def is_startup_failure(exc):
     )
 
 
-class Clock:
-    """Active time: wall time minus the time spent waiting out usage limits."""
-
-    def __init__(self, hours):
-        self.budget = hours * 3600
-        self.started = time.monotonic()
-        self.paused = 0.0
-
-    def active(self):
-        return time.monotonic() - self.started - self.paused
-
-    def remaining(self):
-        return self.budget - self.active()
-
-    async def pause_until(self, resets_at):
-        began = time.monotonic()
-        await asyncio.sleep(max(60.0, resets_at - time.time() + 60.0))
-        self.paused += time.monotonic() - began
-
-
 def agent_options(session, settings, system_prompt, resume):
     env = {}
     if os.environ.get("TAIC_CLAUDE_CONFIG_DIR"):
@@ -109,8 +89,14 @@ async def run_one_session(session, options, prompt, clock):
             await client.query(prompt)
             async for message in client.receive_response():
                 if isinstance(message, SystemMessage) and message.subtype == "init":
+                    session_id = message.data.get("session_id") or session_id
                     tools = message.data.get("tools") or []
-                    session.log("init", tools=tools, model=message.data.get("model"))
+                    session.log(
+                        "init",
+                        tools=tools,
+                        model=message.data.get("model"),
+                        session_id=session_id,
+                    )
                     unexpected = sorted(set(tools) - set(allowed_tools(session.skills)))
                     if unexpected:
                         session.log("unexpected_tools", tools=unexpected)
@@ -191,24 +177,46 @@ async def run_sessions(
     return "sessions_exhausted"
 
 
+def trace_session_ids(run_dir):
+    trace = run_dir / "trace.jsonl"
+    if not trace.is_file():
+        return set()
+    ids = set()
+    for line in trace.read_text().splitlines():
+        if not line:
+            continue
+        event = json.loads(line)
+        sid = event.get("session_id") or event.get("resume")
+        if sid:
+            ids.add(sid)
+    return ids
+
+
 def save_transcripts(run_dir):
     """Copy Claude Code's own session transcripts for this run into the run folder.
 
     Claude Code keeps them under its config folder, in a folder named after the run's
     working directory, and may delete old ones; a copy here keeps the full record.
+    Only sessions recorded in trace.jsonl are copied, so runs sharing a path never
+    pick up each other's transcripts.
     """
     config_dir = os.environ.get("TAIC_CLAUDE_CONFIG_DIR")
-    if not config_dir:
+    session_ids = trace_session_ids(run_dir)
+    if not config_dir or not session_ids:
         return []
     source = os.path.join(
         config_dir, "projects", re.sub(r"[^A-Za-z0-9]", "-", str(run_dir))
     )
+    if not os.path.isdir(source):
+        return []
     target = run_dir / "claude_transcripts"
     copied = []
-    for transcript in sorted(os.listdir(source)) if os.path.isdir(source) else []:
-        if not transcript.endswith(".jsonl"):
+    for sid in sorted(session_ids):
+        transcript = f"{sid}.jsonl"
+        src = os.path.join(source, transcript)
+        if not os.path.isfile(src):
             continue
         target.mkdir(exist_ok=True)
-        shutil.copy2(os.path.join(source, transcript), target / transcript)
+        shutil.copy2(src, target / transcript)
         copied.append(transcript)
     return copied

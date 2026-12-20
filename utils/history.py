@@ -2,12 +2,13 @@
 
     python -m utils.history RUN_DIR [--force]
 
-Reads Claude Code's transcripts in RUN_DIR/claude_transcripts/ and writes
-RUN_DIR/history/, a git repository with one file, candidate.<stage>. The first commit
-is the run's starting code; every patch the agent applied and every reset it made is
-a commit, with the agent's preceding reasoning as the message; every quick check and
-verification is a tag (quick-N, candidate-N) carrying its result. At every check the
-replayed file must equal the candidate the harness saved then, or the replay stops.
+Reads transcripts in RUN_DIR/claude_transcripts/ or RUN_DIR/antigravity_transcripts/
+and writes RUN_DIR/history/, a git repository with one file, candidate.<stage>. The
+first commit is the run's starting code; every patch the agent applied and every reset
+it made is a commit, with the agent's preceding reasoning as the message; every quick
+check and verification is a tag (quick-N, candidate-N) carrying its result. At every
+check the replayed file must equal the candidate the harness saved then, or the replay
+stops.
 
 Browse it with, for example:
     git -C RUN_DIR/history log --stat --decorate
@@ -43,10 +44,15 @@ def result_text(content):
     return "\n".join(block.get("text", "") for block in content or [])
 
 
-def read_events(transcripts):
+def read_events(transcripts, session_ids=None):
     """Tool calls in order, each with its result, and the reasoning that preceded it."""
+    paths = sorted(transcripts.glob("*.jsonl"))
+    if session_ids:
+        matched = [path for path in paths if path.stem in session_ids]
+        if matched:
+            paths = matched
     rows = []
-    for path in sorted(transcripts.glob("*.jsonl")):
+    for path in paths:
         rows += [json.loads(line) for line in path.read_text().splitlines() if line]
     rows.sort(key=lambda row: row.get("timestamp", ""))
     calls, results, reasoning = [], {}, []
@@ -70,6 +76,86 @@ def read_events(transcripts):
                 calls.append((block, row.get("timestamp", ""), reasoning))
                 reasoning = []
     return [(call, time, why, results.get(call["id"])) for call, time, why in calls]
+
+
+def read_antigravity_events(transcripts, session_ids=None):
+    """Tool calls in order from Antigravity's transcript_full.jsonl files."""
+    paths = sorted(transcripts.glob("*.jsonl"))
+    if session_ids:
+        matched = [path for path in paths if path.stem in session_ids]
+        if matched:
+            paths = matched
+    events = []
+    for path in paths:
+        rows = [json.loads(line) for line in path.read_text().splitlines() if line]
+        rows.sort(key=lambda row: row.get("step_index", 0))
+        reasoning = []
+        i = 0
+        while i < len(rows):
+            row = rows[i]
+            if row.get("type") != "PLANNER_RESPONSE":
+                i += 1
+                continue
+            for field in ("thinking", "content"):
+                text = (row.get(field) or "").strip()
+                if text:
+                    reasoning.append(text)
+            tool_calls = row.get("tool_calls") or []
+            results = []
+            j = i + 1
+            while j < len(rows) and len(results) < len(tool_calls):
+                if rows[j].get("type") == "GENERIC":
+                    results.append(rows[j])
+                elif rows[j].get("type") in ("PLANNER_RESPONSE", "USER_INPUT"):
+                    break
+                j += 1
+            for idx, tc in enumerate(tool_calls):
+                args = tc.get("args") or {}
+                if (
+                    tc.get("name") != "call_mcp_tool"
+                    or args.get("ServerName") != "taic"
+                ):
+                    continue
+                tool_name = args.get("ToolName") or ""
+                tool_args = args.get("Arguments") or {}
+                res_row = results[idx] if idx < len(results) else None
+                content = (res_row or {}).get("content") or ""
+                failed = res_row is None or res_row.get("status") != "DONE"
+                if not failed:
+                    if tool_name == "apply_patch":
+                        failed = "Applied. " not in content
+                    elif tool_name == "reset":
+                        failed = (
+                            "Current candidate is now a copy of candidate "
+                            not in content
+                        )
+                    elif tool_name in ("quick_check", "verify"):
+                        failed = CHECK_RESULT.search(content) is None
+                events.append(
+                    (
+                        {"name": tool_name, "input": tool_args},
+                        row.get("created_at", ""),
+                        reasoning,
+                        {"content": content, "is_error": failed},
+                    )
+                )
+                reasoning = []
+            i = max(i + 1, j)
+    return events
+
+
+def transcript_source(run_dir):
+    for folder, reader in (
+        ("claude_transcripts", read_events),
+        ("antigravity_transcripts", read_antigravity_events),
+    ):
+        path = run_dir / folder
+        if path.is_dir() and any(path.glob("*.jsonl")):
+            return path, reader
+    raise FileNotFoundError(
+        f"Neither {run_dir}/claude_transcripts nor "
+        f"{run_dir}/antigravity_transcripts contains any transcripts."
+    )
 
 
 def apply_patch(text, patch, name):
@@ -100,12 +186,17 @@ def starting_code(run_dir, stage):
 
 
 def replay(run_dir, force):
-    trace = (run_dir / "trace.jsonl").read_text().splitlines()
-    stage = next(
-        json.loads(line)["stage"]
-        for line in trace
-        if json.loads(line)["event"] == "start"
-    )
+    trace = [
+        json.loads(line)
+        for line in (run_dir / "trace.jsonl").read_text().splitlines()
+        if line
+    ]
+    stage = next(event["stage"] for event in trace if event["event"] == "start")
+    session_ids = {
+        event.get("session_id") or event.get("resume")
+        for event in trace
+        if event.get("session_id") or event.get("resume")
+    }
     name = f"candidate.{stage}"
     repo = run_dir / "history"
     if repo.exists():
@@ -119,7 +210,8 @@ def replay(run_dir, force):
     git(repo, "add", name)
     git(repo, "commit", "-q", "-F", "-", message=f"Start: {origin}\n")
     commits, checks = 0, 0
-    for call, time, why, result in read_events(run_dir / "claude_transcripts"):
+    transcripts_dir, reader = transcript_source(run_dir)
+    for call, time, why, result in reader(transcripts_dir, session_ids):
         tool = call["name"].rsplit("__", 1)[-1]
         text = result_text(result.get("content")) if result else ""
         failed = result is None or result.get("is_error")
@@ -171,8 +263,7 @@ def main():
     parser.add_argument("run_dir", type=Path)
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
-    if not (args.run_dir / "claude_transcripts").is_dir():
-        raise FileNotFoundError(f"{args.run_dir}/claude_transcripts not found.")
+    transcript_source(args.run_dir)
     repo, commits, checks = replay(args.run_dir, args.force)
     print(f"{repo}: {commits} changes committed, {checks} checks tagged and matched")
     return 0

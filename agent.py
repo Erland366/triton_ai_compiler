@@ -800,11 +800,12 @@ def parse_args():
     parser.add_argument("--model", help="Model to use; defaults depend on --provider.")
     parser.add_argument(
         "--provider",
-        choices=("openai", "anthropic", "openrouter", "claude-code"),
-        default="openai",
+        choices=("openai", "anthropic", "openrouter", "claude-code", "antigravity"),
+        default=None,
         help=(
-            "LLM API provider to use. claude-code drives Claude Code on the user's "
-            "subscription through the Agent SDK, inside the agent container."
+            "LLM API provider to use. Defaults to antigravity for --loop tools "
+            "and openai for --loop fixed. antigravity and claude-code drive their "
+            "CLIs on the user's subscription inside the agent container."
         ),
     )
     parser.add_argument(
@@ -905,7 +906,7 @@ def parse_args():
     )
     parser.add_argument(
         "--reasoning-effort",
-        help="Defaults to high for claude-code and max for the other providers.",
+        help="Defaults to high for claude-code and antigravity, and max for the others.",
     )
     parser.add_argument(
         "--trace-path",
@@ -928,13 +929,16 @@ def parse_args():
 
 def check_combination(args):
     """Fail on option combinations that are not implemented, before any work."""
+    tools_providers = ("claude-code", "antigravity")
     if args.target == "amd" and args.stage == "ptx":
         raise SystemExit("error: AMD runs need --stage llir or --stage amdgcn.")
     if args.target == "nvidia" and args.stage != "ptx":
         raise SystemExit("error: NVIDIA runs use --stage ptx.")
     if args.loop == "tools":
-        if args.provider != "claude-code":
-            raise SystemExit("error: --loop tools needs --provider claude-code.")
+        if args.provider not in tools_providers:
+            raise SystemExit(
+                "error: --loop tools needs --provider claude-code or antigravity."
+            )
         if args.target != "amd":
             raise SystemExit(
                 "error: --loop tools checks bit equality, which ptx_gym's "
@@ -942,7 +946,7 @@ def check_combination(args):
             )
         if args.capture is None:
             raise SystemExit("error: --loop tools needs --capture.")
-    elif args.provider == "claude-code" or args.target == "amd":
+    elif args.provider in tools_providers or args.target == "amd":
         raise SystemExit(
             "error: the fixed loop supports only NVIDIA PTX with the openai, "
             "anthropic and openrouter providers so far; use --loop tools."
@@ -951,6 +955,8 @@ def check_combination(args):
 
 def main():
     args = parse_args()
+    if args.provider is None:
+        args.provider = "antigravity" if args.loop == "tools" else "openai"
     check_combination(args)
     model = (
         args.model
@@ -959,10 +965,13 @@ def main():
             "anthropic": "claude-opus-4-8",
             "openrouter": "google/gemini-3.8-flash",
             "claude-code": "claude-opus-5-5",
+            "antigravity": "gemini-4-neon-high",
         }[args.provider]
     )
     if args.reasoning_effort is None:
-        args.reasoning_effort = "high" if args.provider == "claude-code" else "max"
+        args.reasoning_effort = (
+            "high" if args.provider in ("claude-code", "antigravity") else "max"
+        )
     if args.loop == "tools":
         from utils.tools_loop import run_tools_loop
 
