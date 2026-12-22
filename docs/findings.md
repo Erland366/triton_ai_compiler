@@ -313,3 +313,24 @@ So a more accurate result is not a closer one, and **F13's rule that `ex2.approx
 Limits: one A100, one driver. Division is sampled, not proven, though its only approximate step is covered completely. This is a check of the arithmetic in PyTorch integer operations, not yet a kernel: the tables have 2^23 entries (`rcp`, `ex2`) or 2^24 (`sqrt`, `rsqrt`), and their speed inside a kernel is not measured. The tensor cores' `mma` is not covered.
 
 Evidence: A100 job 514384 (`gpu-55`, commit `7a0816c`), `captures/approx_a100_514384/` (checksums verified after copying); scripts and per-instruction reports in `runs/approx-compare/` (`compare.py`, `structure.py`, `ex2_where.py`, `full.py`, `div.py`), run on `auh7-1b-gpu-215`. All untracked.
+
+## F19: A100's approximate instructions as functions an MI210 kernel can call, exact on every input (2026-12-22)
+
+`amd/a100_math.py` turns the recording of F18 into LLVM IR functions (`@a100_ex2`, `@a100_rcp`, `@a100_sqrt`, `@a100_rsqrt`, each also with `_ftz`, and `@a100_div`). F18's tables of full values would need 32 to 64 MB each. Instead, over 128 equal segments of the mantissa a quadratic in integer arithmetic gives the A100's value or one step above it, and one stored bit per value says which. That takes 1 MB for `ex2` or `rcp` and 2 MB for `sqrt` or `rsqrt`. The generator checks every table value and stops if any is off by more.
+
+Called from a Triton kernel on MI210 through `TRITON_KERNEL_OVERRIDE`:
+
+| Function | Inputs compared with the A100 | Mismatches | Time for 2^24 values | Plain AMD instruction |
+|---|---|---|---|---|
+| `ex2`, both forms | all 2^32 | 0 | 0.12 ms | 0.056 ms |
+| `rcp`, `sqrt`, `rsqrt` | all 2^32 | 0 | 0.12 ms | 0.056 ms |
+| the same with `_ftz` | all 2^32 | 0 | 0.08 ms | 0.056 ms |
+| `div` | the three sets of 2^24 recorded pairs | 0 | 0.48 ms | 0.17 ms (one multiplication) |
+
+The times include loading or storing the values. The one-input kernels run through consecutive inputs, which suits the cache, so scattered inputs will be slower; `div` was timed on random ones.
+
+A trap for tests that replace a kernel: Triton compiles a separate kernel when an integer argument is 1 or divisible by 16, so a replacement made for one value is silently not used for others.
+
+Limits: as in F18, one A100, and division is sampled. No kernel has been matched with these functions yet. The BF16 softmax added for that (`SoftmaxBF16OutputFloat32`) uses only `ex2.approx`, `div.full`, maximum, addition, subtraction and multiplication on the A100, and its bits on MI210 depend on the warp count for 26 of 34 inputs, so its held-out config will be a real test.
+
+Evidence: `runs/a100_math/` (generated files, `check_in_kernel.py`), run on `auh7-1b-gpu-215` GPU jobs `taic_inkernel2_*`. All untracked.
