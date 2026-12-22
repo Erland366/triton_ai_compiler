@@ -27,13 +27,16 @@ the PTX and machine instructions they contain:
 import argparse
 import hashlib
 import json
+import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
@@ -239,6 +242,29 @@ def record(instruction, out):
     return {"machine_code": operations, "compressed_bytes": size, "sha256": hashes}
 
 
+def environment():
+    """Where and with what this ran. Not taken from ptx_gym.capture.run, which imports
+    every kernel and their dependencies; this probe needs only torch and Triton."""
+    if "CAPTURE_GIT_COMMIT" not in os.environ:
+        raise RuntimeError("CAPTURE_GIT_COMMIT is not set; run this through gpu-run.")
+    driver = Path("/proc/driver/nvidia/version")
+    return {
+        "created": datetime.now(UTC).isoformat(),
+        "hostname": socket.gethostname(),
+        "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+        "device": torch.cuda.get_device_name(0),
+        "nvidia_driver": driver.read_text().splitlines()[0]
+        if driver.exists()
+        else None,
+        "python": sys.version.split()[0],
+        "torch": torch.__version__,
+        "triton": triton.__version__,
+        "cuda": torch.version.cuda,
+        "git_commit": os.environ["CAPTURE_GIT_COMMIT"],
+        "git_dirty": os.environ.get("CAPTURE_GIT_DIRTY") == "1",
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -253,8 +279,6 @@ def main():
         raise RuntimeError(
             "Recording needs an NVIDIA GPU; use --compile-only elsewhere."
         )
-
-    from ptx_gym.capture.run import environment
 
     args.out.mkdir(parents=True)
     report = {
