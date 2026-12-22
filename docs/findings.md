@@ -362,6 +362,26 @@ Every kernel in `ptx_gym.kernels` and `ptx_gym.kernels.bf16` was launched on MI2
 
 `FlashSinkhornFusedSchurMatvec`, one of the TF32 kernels, also uses `rcp.approx.ftz.f64`, which has not been recorded.
 
-Limits: this counts instructions and compares no outputs. "Covered" means that nothing is known to be missing, not that a matching kernel exists. Only default configs were compiled.
+Limits: this counts instructions and compares no outputs. "Covered" means that nothing is known to be missing, not that a matching kernel exists. Only default configs were compiled. The saved code of ten kernels was compiled with AMD's default `num_stages` and is not the A100's; F22 corrects it. The groups do not change.
 
 Evidence: `runs/kernel-survey/` (`survey.py`, and per kernel the A100 LLVM IR, PTX and counts). Untracked.
+
+## F22: How far unmodified MI210 kernels are from the A100 (2026-12-22)
+
+A100 job 514826 captured 40 PTX Gym kernels (`ptx_gym/capture/gym.py`) in their default configs, on 5 visible and 4 sealed inputs each. The same capture ran on MI210 with unmodified Triton. The 21 kernels without `mma` had identical inputs on both machines:
+
+| Result on MI210 | Kernels |
+|---|---|
+| Exact on all 9 inputs (8) | `AdversialReLUKernel`, `ReLUFloat16Kernel`, `ChanMixICLR2026SetCache`, `RandomKernel1` to `RandomKernel5` |
+| Exact except for NaN bits on the NaN/Inf input (8) | `AddFloat16Kernel`, `ChanMixICLR2026GetCache`, `Dion2TritonPostOrthogonalize`, `GELUFloat16Kernel`, `LionNeurIPS2023Optimizer`, `MatrixMultiplicationFloat32`, `RoPEFloat16Kernel`, `SiLUFloat16Kernel` |
+| Numbers differ (5) | `RMSNormFloat16Kernel`, `SigmoidFloat16Kernel`, `SoftmaxFloat16Kernel`, `SwiGLUFloat16Kernel` (at most 1 step), `HouseholderDiagonalizedLinearAttentionICLR2026Backward` (up to 131072 steps) |
+
+Every A100 NaN seen was `0x7fffffff` in FP32 and `0x7fff` in FP16, in the first 500 differing NaNs of each output.
+
+None of the 19 `mma` kernels is exact. For `FlashAttentionNeurIPS2022Backward` and `ForgettingAttentionICLR2025Backward` that comparison means nothing: their inputs differ between the machines on all 9 cases, probably because the inputs come from running the forward kernel.
+
+Offline A100 code (F17) first differed for ten kernels, because the survey passed AMD's default `num_stages` of 2; NVIDIA's is 3. With 3, the offline PTX instructions match the A100's for all 40 kernels.
+
+Limits: exact on 9 inputs does not prove exact on all. FP16 outputs hide small FP32 differences, so `GELUFloat16Kernel` and `SiLUFloat16Kernel` may still differ on other inputs. One A100, default configs only.
+
+Evidence: `captures/a100-gym-514826/`, `runs/gym-capture-test/` (`native_score.py`, `nan_check.py`, `native_vs_a100.json`), `runs/kernel-survey/stages3/`. All untracked.
