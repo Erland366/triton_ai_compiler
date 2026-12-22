@@ -285,3 +285,31 @@ Setup: F16's arm A2 (ReductionSum per row, 4 warps, `sm_80` LLVM IR, NaN rule, t
 Limits: one simple kernel, whose A100 code uses only FP32 additions, so the NaN rule was the only A100 behaviour the agent had to be told. The captured outputs were used only for scoring. Nothing here tests MatMul or an unseen kernel. An agent still cannot tell on its own whether its kernel is exact.
 
 Evidence: `runs/compile-only-opus/` and `runs/compile-only-opus-aligned/`, each with `run_opus.py` and `r1` to `r5` (`final.llir`, `sm80_offline.llir`, `blind_audit.json`, `trace.jsonl`, `claude_transcripts/`); `runs/compile-only-opus-aligned/check_all_offline_code.py` compares the 14 configs. All untracked. No transcript mentions the captures. Run on `auh7-1b-gpu-215` at commit `561447e`.
+
+## F18: A100's approximate instructions can be reproduced exactly on MI210 (2026-12-22)
+
+`probes/approx_instructions.py` recorded, on one A100, the output bits of `ex2`, `rcp`, `sqrt` and `rsqrt` for all 2^32 FP32 inputs, each with and without `.ftz`, and of `div.full` for three sets of 2^24 pairs. Every chunk repeated. The A100 bits are the reference throughout; float64 was used only to build candidates.
+
+**No simple rule matches.** Share of all 2^32 inputs where a candidate differs from the A100 (`.ftz` forms, NaN bits ignored; the inputs include large ranges with trivial outputs such as 0, infinity and NaN):
+
+| Instruction | MI210's own instruction | Correctly rounded | Rounded toward zero |
+|---|---|---|---|
+| `ex2` | 4.2% | 4.4% | 12.5% |
+| `rcp` | 18.5% | 13.0% | 53.4% |
+| `sqrt` | 6.4% | 8.4% | 17.8% |
+| `rsqrt` | 11.1% | 10.7% | 22.1% |
+
+So a more accurate result is not a closer one, and **F13's rule that `ex2.approx` rounds toward zero is false in general**. It held only for the arguments GELU produces, as F13 warned.
+
+**A table does match.** Integer code using a table of A100 outputs, run on MI210, equals the A100 on every one of the 2^32 inputs, NaN bits included, for all eight one-input forms:
+
+- **`rcp`, `sqrt`, `rsqrt`:** the mantissa of the result depends only on the 23 mantissa bits of the input (and, for the square roots, on whether the exponent is odd). The exponent follows exactly.
+- **`ex2`:** the input is cut to 23 fraction bits, dropping the rest. A negative input that is not a whole number then takes its one's complement, one step below its true negative.
+- **Without `.ftz`:** the machine code scales the input by a power of two, runs the same instruction and scales back (`ex2` halves the input and squares the result).
+- **Subnormals and NaN:** the `.ftz` forms flush subnormals, and every NaN output is `0x7fffffff`.
+
+**Division** is `numerator * rcp(denominator)` after the scaling in the machine code. Built that way it equals the A100 on all recorded pairs of both forms, where correctly rounded division differs on 17% to 30%. `FMUL.FTZ` flushes when the product, rounded to 24 bits as if the exponent had no lower limit, is below 2^-126 (IEEE tininess after rounding). Flushing the rounded FP32 result instead gave 1,532 wrong edge pairs.
+
+Limits: one A100, one driver. Division is sampled, not proven, though its only approximate step is covered completely. This is a check of the arithmetic in PyTorch integer operations, not yet a kernel: the tables have 2^23 entries (`rcp`, `ex2`) or 2^24 (`sqrt`, `rsqrt`), and their speed inside a kernel is not measured. The tensor cores' `mma` is not covered.
+
+Evidence: A100 job 514384 (`gpu-55`, commit `7a0816c`), `captures/approx_a100_514384/` (checksums verified after copying); scripts and per-instruction reports in `runs/approx-compare/` (`compare.py`, `structure.py`, `ex2_where.py`, `full.py`, `div.py`), run on `auh7-1b-gpu-215`. All untracked.
