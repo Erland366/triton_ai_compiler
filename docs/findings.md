@@ -349,3 +349,19 @@ The run took 155 seconds, one check and about 18,000 output tokens. The agent re
 Limits: one run, one kernel, one config and one A100. The 4-warp config was not tried. This differs from the reduction runs of F17 in kernel, warp count, functions, prompt facts and sanity check, so no single one of them can be credited. The speed was not optimized.
 
 Evidence: `runs/softmax-blind/` (`run_softmax.py`, `score.sh`, `FROZEN.sha256`, `r1/`, `native_vs_a100.json`) and `captures/a100-ref-514612/`. All untracked.
+
+## F21: Which PTX Gym kernels the exact math functions cover (2026-12-22)
+
+Every kernel in `ptx_gym.kernels` and `ptx_gym.kernels.bf16` was launched on MI210 in its default config, and the same compile request was repeated offline for the A100. Of 68 kernels, 50 compile. The 16 FP8 kernels do not, because Triton rejects their `fp8e4nv` type for the A100, and `MambaICLR2026Forward` and `MambaICLR2026Step` stop with an inline assembly error.
+
+| Group | Kernels | State |
+|---|---|---|
+| Ordinary arithmetic, plus at most `ex2`, `rcp`, `rsqrt` or `div.full` | 25 | covered by F19 |
+| Tensor-core `mma`: 16 with FP16 inputs and FP32 sums, 4 with BF16, 2 with TF32, 1 with INT8 and FP16 | 23 | no exact model of `mma` as an instruction |
+| Floating-point atomic additions | 2 | result can depend on their order |
+
+`FlashSinkhornFusedSchurMatvec`, one of the TF32 kernels, also uses `rcp.approx.ftz.f64`, which has not been recorded.
+
+Limits: this counts instructions and compares no outputs. "Covered" means that nothing is known to be missing, not that a matching kernel exists. Only default configs were compiled.
+
+Evidence: `runs/kernel-survey/` (`survey.py`, and per kernel the A100 LLVM IR, PTX and counts). Untracked.
