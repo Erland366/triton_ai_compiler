@@ -244,6 +244,8 @@ Evidence: `runs/agy-matmul-amdgcn/20261220T163907Z_96847c_MatrixMultiplicationBF
 
 Question: can an agent write a bit-exact MI210 kernel when it never sees the A100 outputs or a bit comparison? The installed `triton-rocm` 3.6.0 can compile a kernel for A100 (`sm_80`) to LLVM IR on this AMD machine, with no NVIDIA GPU, so three arms got that code as a reference.
 
+**Correction (2026-12-22, from F17):** the `sm_80` code given to A2, B1 and B2 was not the code the A100 ran. The script left out the pointer alignment that a real launch passes to the compiler. A2 therefore failed because of the experiment, not the agent, and its row says nothing about whether reading the code is enough. B1 and B2 stand, because each GELU output depends on one input, so the load pattern does not change its bits.
+
 Setup: one run per arm, `gemini-4-neon-medium`, one session, 10-minute limit, in the agent container. The agent's only check reported whether the candidate compiled and repeated, whether it agreed with PyTorch under `torch.allclose` (`rtol` and `atol` 1e-2), and the bits of one NaN output. Each final kernel was then scored once against the `held_out` config of capture `a100-ref-381110`.
 
 | Arm | Kernel (config) | Given besides native AMD LLVM IR | Visible inputs exact | Visible values bit-equal | Sealed all equal | Exact |
@@ -258,10 +260,28 @@ The NaN rule says A100 returns `0x7fffffff` where MI210 returns `0x7fc00000`. Th
 - **B2 was exact on its first check,** and that check could not tell it so. B1 differed only in lacking the `ex2.approx` rule and missed 161 of the 65,280 finite BF16 inputs, by up to 81 steps.
 - **B2 is not free of A100 data.** Its `ex2.approx` rule was found in F13 by an agent testing this same GELU kernel against A100 outputs, and is confirmed only for the arguments GELU produces. B2 shows that the rule plus the offline code is enough to rebuild the kernel, not that a new kernel can be matched without A100 measurements.
 - **A1 found A100's summation order without the A100 code.** It failed only on the NaN and infinity inputs, where its NaN bits differed. It was not given the NaN rule.
-- **A2 had more information and did worse.** It misread the `sm_80` code's loads and summed in the wrong order. The tolerance check still passed (largest difference 1.5e-5), so the agent stopped without knowing. A tolerance check cannot replace a bit-exact reference.
+- **A2 was given the wrong code** (see the correction above) and, by the evidence of F17, followed it. The tolerance check passed with the wrong summation order (largest difference 1.5e-5), so that check cannot detect this kind of error.
 
 Limits: one run per arm and two simple kernels, with no MatMul. A1 and A2 differ in both the code and the NaN rule. The held-out config is a different target only for ReductionSum, since GELU's bits do not depend on the config (F2). The capture folder was readable inside the container, but none of the four transcripts mentions it. An earlier round of the same four arms hit its 6-minute limit in every arm and was not scored.
 
-Suggested next step, not yet decided: an offline emulator of the A100 code that gives the agent a bit-exact reference, with architecture rules measured by probes that are separate from the kernels under test.
-
 Evidence: `runs/no-oracle-test/v2_{A1,A2,B1,B2}/` with `final.llir` (sha256 prefixes `244f8b0b8dd24f90`, `21f9796cf1d241be`, `182bb17071fe40a6`, `c6aaf874c9759628`), `blind_audit.json`, `trace.jsonl` and `antigravity_transcripts/`; script `runs/no-oracle-test/run_blind.py`; the unscored round in `runs/no-oracle-test/{A1,A2,B1,B2}/`. All untracked. Scored by job `taic_blind_audit` on `auh7-1b-gpu-215`.
+
+## F17: Given the code the A100 ran, five of five blind runs matched ReductionSum exactly (2026-12-22)
+
+Question: is `triton.compile` for A100, run on the AMD machine, enough for an agent to write a bit-exact MI210 kernel with no A100 outputs?
+
+Setup: F16's arm A2 (ReductionSum per row, 4 warps, `sm_80` LLVM IR, NaN rule, tolerance check only, 10-minute limit), five runs one after another with Claude Opus 5.6 at effort high through Claude Code. The prompt was F16's except for one sentence that named an Antigravity tool. Each final kernel was scored once against the `held_out` config of `a100-ref-381110`, after all five runs had ended. This was done twice, changing only the `sm_80` code:
+
+| `sm_80` code given to the agent | Runs exact | Visible inputs exact | Sealed all equal | Latency |
+|---|---|---|---|---|
+| Compiled without pointer alignment, as in F16 | 0 of 5 | 3 of 18 in every run | no | not measured |
+| Compiled with pointer alignment, as in a real launch | **5 of 5** | 18 of 18 in every run | yes | 13.4 to 13.8 µs |
+
+- **The first five failed identically,** with the same number of wrong values on every input as A2 in F16, which used another model. That pointed to the code they were given, not to how they read it.
+- **The cause:** at a launch, Triton passes `tt.divisibility = 16` for each pointer that is 16-byte aligned. `triton.compile` needs it in `attrs`, keyed by argument position (`{(0,): [("tt.divisibility", 16)], ...}`); keys by name are silently ignored. Without it each thread loads single values spaced 128 apart, where the A100 loaded groups of 8 neighbours, so the summation order differs.
+- **With it, the offline code is the A100's code.** For all 14 configs in captures `a100-ref-381110` and `a100-ref-388901` (MatMul with both outputs at both sizes, ReductionSum, GELU with both outputs), the LLVM IR and PTX compiled here are identical to those saved on the A100, apart from debug information.
+- **Each run took about 2 minutes** and one check, 10 to 13 thousand output tokens.
+
+Limits: one simple kernel, whose A100 code uses only FP32 additions, so the NaN rule was the only A100 behaviour the agent had to be told. The captured outputs were used only for scoring. Nothing here tests MatMul or an unseen kernel. An agent still cannot tell on its own whether its kernel is exact.
+
+Evidence: `runs/compile-only-opus/` and `runs/compile-only-opus-aligned/`, each with `run_opus.py` and `r1` to `r5` (`final.llir`, `sm80_offline.llir`, `blind_audit.json`, `trace.jsonl`, `claude_transcripts/`); `runs/compile-only-opus-aligned/check_all_offline_code.py` compares the 14 configs. All untracked. No transcript mentions the captures. Run on `auh7-1b-gpu-215` at commit `561447e`.
