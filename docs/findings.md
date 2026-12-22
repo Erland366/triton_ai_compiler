@@ -385,3 +385,23 @@ Offline A100 code (F17) first differed for ten kernels, because the survey passe
 Limits: exact on 9 inputs does not prove exact on all. FP16 outputs hide small FP32 differences, so `GELUFloat16Kernel` and `SiLUFloat16Kernel` may still differ on other inputs. One A100, default configs only.
 
 Evidence: `captures/a100-gym-514826/`, `runs/gym-capture-test/` (`native_score.py`, `nan_check.py`, `native_vs_a100.json`), `runs/kernel-survey/stages3/`. All untracked.
+
+## F23: Five blind agents, four bit-exact kernels (2026-12-22)
+
+One Claude Opus 5.6 run (high effort) per kernel, for the five kernels of F22 without `mma` whose numbers differ. The setup follows F20, with three changes: the agent could also read the A100's machine code (compiled offline and disassembled), its check compared with the native MI210 kernel instead of PyTorch, and the prompt had rules for FP16 NaN (`0x7fff`) and for merged operations. The agents saw no A100 outputs or scores. All five ran at the same time, each on its own GPU. Each final kernel was scored once, on 5 visible and 4 sealed inputs.
+
+| Kernel | Native exact | Agent exact | Native latency | Agent latency | Output tokens |
+|---|---|---|---|---|---|
+| `SigmoidFloat16Kernel` | 4 of 9 | 9 of 9 | 0.019 ms | 0.079 ms | 5,929 |
+| `SoftmaxFloat16Kernel` | 2 of 9 | 9 of 9 | 0.036 ms | 0.075 ms | 16,899 |
+| `RMSNormFloat16Kernel` | 0 of 9 | 9 of 9 | 0.020 ms | 0.020 ms | 11,985 |
+| `HouseholderDiagonalizedLinearAttentionICLR2026Backward` | 2 of 9 | 9 of 9 | 0.209 ms | 0.300 ms | 42,344 |
+| `SwiGLUFloat16Kernel` | 2 of 9 | **2 of 9** | 0.021 ms | 0.083 ms | 5,722 |
+
+The SwiGLU kernel does the A100's operations in the right order in LLVM IR, but AMD's compiler turned its last multiplication and the conversion to FP16 into `v_fma_mixlo_f16`, which rounds once where the A100 rounds twice. The agent put barriers after its other operations but not there. This is very likely the whole cause: the instruction appears once per output value, and not in the exact Sigmoid, Softmax and RMSNorm kernels (Householder's machine code was not inspected). It is not proven, because no corrected kernel was run. The prompt said that AMD's compiler can fuse operations, but did not name this conversion.
+
+The Householder agent reported one assumption: on the A100 two threads write slightly different values to one shared-memory address, and it assumed that the higher-numbered thread wins. That is not guaranteed by NVIDIA. The A100 outputs agree with it on these 9 inputs.
+
+Limits: one run per kernel, default configs, one A100, so this says nothing about how often a run succeeds. Nobody optimized the speed.
+
+Evidence: `runs/gym-swarm/` (`run_kernel.py`, `child.py`, `score.py`, `FROZEN.sha256`, `runs/<kernel>/`, and `show_asm.py` for the diagnosis). All untracked.
