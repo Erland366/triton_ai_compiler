@@ -334,3 +334,18 @@ A trap for tests that replace a kernel: Triton compiles a separate kernel when a
 Limits: as in F18, one A100, and division is sampled. No kernel has been matched with these functions yet. The BF16 softmax added for that (`SoftmaxBF16OutputFloat32`) uses only `ex2.approx`, `div.full`, maximum, addition, subtraction and multiplication on the A100, and its bits on MI210 depend on the warp count for 26 of 34 inputs, so its held-out config will be a real test.
 
 Evidence: `runs/a100_math/` (generated files, `check_in_kernel.py`), run on `auh7-1b-gpu-215` GPU jobs `taic_inkernel2_*`. All untracked.
+
+## F20: A blind agent wrote a bit-exact MI210 softmax without seeing A100 outputs (2026-12-22)
+
+Question: do offline A100 code (F17) and the exact math functions (F19) suffice for a kernel that uses the A100's approximate instructions? One Claude Opus 5.6 run (high effort) on `SoftmaxBF16OutputFloat32`, 16 warps, the A100's tuned config. The agent saw the kernel source, native MI210 LLVM IR, the A100 LLVM IR compiled on the MI210 machine, the `@a100_*` functions, the NaN rule (`0x7fffffff`), and the fact that the A100's machine code merges no multiply-adds here. It saw no A100 outputs or score, and the captures folder was hidden from its container. Its only test compared one random input with PyTorch and looked at one NaN. The final kernel was scored once.
+
+| Kernel on MI210 | Visible inputs exact | Visible values bit-equal | Sealed inputs all exact | Largest difference | Latency |
+|---|---|---|---|---|---|
+| Native Triton | 3 of 18 | 50.5% | no | 24 steps | 0.020 ms |
+| Blind agent | 18 of 18 | 100% | yes (16) | 0 | 0.047 ms |
+
+The run took 155 seconds, one check and about 18,000 output tokens. The agent replaced the exponential and the divisions with the exact functions, put empty inline assembly around the exponential to stop AMD's compiler from fusing multiplications with additions, and rebuilt the A100's order of addition within each warp. The exact kernel is 2.3 times slower than native. The native latency was measured with the same evaluator against an MI210 capture, since the evaluator times only exact kernels.
+
+Limits: one run, one kernel, one config and one A100. The 4-warp config was not tried. This differs from the reduction runs of F17 in kernel, warp count, functions, prompt facts and sanity check, so no single one of them can be credited. The speed was not optimized.
+
+Evidence: `runs/softmax-blind/` (`run_softmax.py`, `score.sh`, `FROZEN.sha256`, `r1/`, `native_vs_a100.json`) and `captures/a100-ref-514612/`. All untracked.
