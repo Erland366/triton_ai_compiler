@@ -220,3 +220,48 @@ Setup: `MatrixMultiplicationBF16OutputFloat32` at K=4096, LLVM IR stage, merged 
 Limits: 2 runs per arm with almost no skill usage; `on-1` and `on-2` were stopped early by the user; these kernels have not yet been tested on the held-out K=1024 capture `a100-ref-388901`.
 
 Evidence: run folders `runs/skill-test/{off-1,off-2,on-1,on-2}/`, each with separated `claude_transcripts/` (fixing a same-second collision between `off-2` and `on-2`) and verified `history/` (178/159, 110/62, 162/137, 114/95 changes/checks matched; `runs/skill-test/validate/` was a 3-minute check, not part of the comparison); usage scripts `runs/skill-test/usage2.py` and `runs/skill-test/limits.py`; kernels and re-measured reports in `runs/canonical-finals/`: `skill_off1_candidate028.llir` (`8e94283302303eac`), `skill_off2_candidate031.llir` (`ad40aaa9bbab1541`), `skill_on1_candidate015.llir` (`7e813be6bf6511c5`), `skill_on2_candidate039.llir` (`d92e0159e68f6d05`), and `speed_candidate062.remeasured_gpu215.json` (`05894579765c712d`). All untracked. Re-measured sequentially on idle `auh7-1b-gpu-215` (GPUs 2 and 0) via `gpu-pool --exclusive`.
+
+## F15: First assembly-level agent run and first full Antigravity run: exact MatMul at 30.56 ms (2026-12-20, re-measured 2026-12-22)
+
+One run on MatMul with FP32 output (K=4096) against capture `a100-ref-381110`, with a 2 active hours limit, on `auh7-1b-gpu-215` at commit `561447e`. It started from native AMD Triton's code. Three things changed together compared with F9 to F13: the provider and model (`antigravity`, `agy` 1.6.1, `gemini-4-neon-high`, effort high), the stage (`amdgcn` assembly in place of LLVM IR), and `--enable-amdgpu-skill`.
+
+| Kernel | Stage | Latency, re-measured alone | Against native AMD Triton (1.26 ms autotuned) |
+|---|---|---|---|
+| This run's best, candidate 11 (1,270 lines) | `amdgcn` | 30.56 ms | about 24.3 times slower |
+| F14's best, `skill_on2_candidate039.llir` | `llir` | 28.61 ms (measured 2026-12-20) | about 22.7 times slower |
+
+- **Exact from assembly:** candidate 11 matches every bit of all 18 visible and all sealed inputs and repeats across launches. The first exact kernel, candidate 2, came after 26.2 minutes at 334.52 ms, and 10 of 12 verified candidates were exact (candidate 0 matched 15 of 18 visible inputs, candidate 1 did not link).
+- **Not the fastest:** candidate 11 is about 7% slower than F14's best, so 28.61 ms remains the fastest exact kernel. In-run latency fell from 334.52 to 91.68, 44.79 and 38.23 ms over candidates 2 to 5, then more slowly to 30.55 ms.
+- **The skill was used this time:** the trace has 56 skill reads and 8 listings. The agent read the gfx90a instruction and kernel descriptor pages and wrote packed 16-bit instructions such as `v_pk_add_u16` by hand. With no matching run without the skill, this does not show that the skill helped.
+- **No early stop:** the run used its full 2 hours in one session, unlike the Claude Code runs that ended with `sessions_exhausted` (F12 to F14).
+- **Usage:** 195 model calls (1.33M input, 40.81M cache-read and 850K output tokens), about 4% of the weekly and 17% of the 5-hour Gemini limit.
+
+Limits: one run, so no spread is known. Provider, model, stage and skill changed together, so no difference from earlier runs can be credited to any one of them. The kernel has not been tested on the held-out K=1024 capture `a100-ref-388901`.
+
+Evidence: `runs/agy-matmul-amdgcn/20261220T163907Z_96847c_MatrixMultiplicationBF16OutputFloat32/` with its `antigravity_transcripts/` and `history/` (38 changes, all 38 checks matching the saved candidates), and `runs/canonical-finals/agy_amdgcn_candidate011.amdgcn` (sha256 prefix `db974395c2d59837`) with its `.remeasured.json`. All untracked. Re-measured on `auh7-1b-gpu-215` GPU 0 via `gpu-pool --exclusive` (job `taic_remeasure_agy011`), with no other pool job running.
+
+## F16: Without A100 outputs in the loop, one of four agent attempts was exact, using a rule first learned from A100 outputs (2026-12-21)
+
+Question: can an agent write a bit-exact MI210 kernel when it never sees the A100 outputs or a bit comparison? The installed `triton-rocm` 3.6.0 can compile a kernel for A100 (`sm_80`) to LLVM IR on this AMD machine, with no NVIDIA GPU, so three arms got that code as a reference.
+
+Setup: one run per arm, `gemini-4-neon-medium`, one session, 10-minute limit, in the agent container. The agent's only check reported whether the candidate compiled and repeated, whether it agreed with PyTorch under `torch.allclose` (`rtol` and `atol` 1e-2), and the bits of one NaN output. Each final kernel was then scored once against the `held_out` config of capture `a100-ref-381110`.
+
+| Arm | Kernel (config) | Given besides native AMD LLVM IR | Visible inputs exact | Visible values bit-equal | Sealed all equal | Exact |
+|---|---|---|---|---|---|---|
+| A1 | ReductionSum per row (4 warps) | nothing | 16 / 18 | 90.32% | yes | no |
+| A2 | ReductionSum per row (4 warps) | `sm_80` LLVM IR, NaN rule | 3 / 18 | 67.30% | no | no |
+| B1 | GELU, FP32 output (block 1024) | `sm_80` LLVM IR, NaN rule | 6 / 18 | 99.61% | no | no |
+| B2 | GELU, FP32 output (block 1024) | `sm_80` LLVM IR, NaN rule, `ex2.approx` rule | 18 / 18 | 100% | yes | **yes** (30.9 µs) |
+
+The NaN rule says A100 returns `0x7fffffff` where MI210 returns `0x7fc00000`. The `ex2.approx` rule says A100's result equals exp2 rounded toward zero.
+
+- **B2 was exact on its first check,** and that check could not tell it so. B1 differed only in lacking the `ex2.approx` rule and missed 161 of the 65,280 finite BF16 inputs, by up to 81 steps.
+- **B2 is not free of A100 data.** Its `ex2.approx` rule was found in F13 by an agent testing this same GELU kernel against A100 outputs, and is confirmed only for the arguments GELU produces. B2 shows that the rule plus the offline code is enough to rebuild the kernel, not that a new kernel can be matched without A100 measurements.
+- **A1 found A100's summation order without the A100 code.** It failed only on the NaN and infinity inputs, where its NaN bits differed. It was not given the NaN rule.
+- **A2 had more information and did worse.** It misread the `sm_80` code's loads and summed in the wrong order. The tolerance check still passed (largest difference 1.5e-5), so the agent stopped without knowing. A tolerance check cannot replace a bit-exact reference.
+
+Limits: one run per arm and two simple kernels, with no MatMul. A1 and A2 differ in both the code and the NaN rule. The held-out config is a different target only for ReductionSum, since GELU's bits do not depend on the config (F2). The capture folder was readable inside the container, but none of the four transcripts mentions it. An earlier round of the same four arms hit its 6-minute limit in every arm and was not scored.
+
+Suggested next step, not yet decided: an offline emulator of the A100 code that gives the agent a bit-exact reference, with architecture rules measured by probes that are separate from the kernels under test.
+
+Evidence: `runs/no-oracle-test/v2_{A1,A2,B1,B2}/` with `final.llir` (sha256 prefixes `244f8b0b8dd24f90`, `21f9796cf1d241be`, `182bb17071fe40a6`, `c6aaf874c9759628`), `blind_audit.json`, `trace.jsonl` and `antigravity_transcripts/`; script `runs/no-oracle-test/run_blind.py`; the unscored round in `runs/no-oracle-test/{A1,A2,B1,B2}/`. All untracked. Scored by job `taic_blind_audit` on `auh7-1b-gpu-215`.
