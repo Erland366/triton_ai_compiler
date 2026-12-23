@@ -334,3 +334,74 @@ A trap for tests that replace a kernel: Triton compiles a separate kernel when a
 Limits: as in F18, one A100, and division is sampled. No kernel has been matched with these functions yet. The BF16 softmax added for that (`SoftmaxBF16OutputFloat32`) uses only `ex2.approx`, `div.full`, maximum, addition, subtraction and multiplication on the A100, and its bits on MI210 depend on the warp count for 26 of 34 inputs, so its held-out config will be a real test.
 
 Evidence: `runs/a100_math/` (generated files, `check_in_kernel.py`), run on `auh7-1b-gpu-215` GPU jobs `taic_inkernel2_*`. All untracked.
+
+## F20: A blind agent wrote a bit-exact MI210 softmax without seeing A100 outputs (2026-12-22)
+
+Question: do offline A100 code (F17) and the exact math functions (F19) suffice for a kernel that uses the A100's approximate instructions? One Claude Opus 5.6 run (high effort) on `SoftmaxBF16OutputFloat32`, 16 warps, the A100's tuned config. The agent saw the kernel source, native MI210 LLVM IR, the A100 LLVM IR compiled on the MI210 machine, the `@a100_*` functions, the NaN rule (`0x7fffffff`), and the fact that the A100's machine code merges no multiply-adds here. It saw no A100 outputs or score, and the captures folder was hidden from its container. Its only test compared one random input with PyTorch and looked at one NaN. The final kernel was scored once.
+
+| Kernel on MI210 | Visible inputs exact | Visible values bit-equal | Sealed inputs all exact | Largest difference | Latency |
+|---|---|---|---|---|---|
+| Native Triton | 3 of 18 | 50.5% | no | 24 steps | 0.020 ms |
+| Blind agent | 18 of 18 | 100% | yes (16) | 0 | 0.047 ms |
+
+The run took 155 seconds, one check and about 18,000 output tokens. The agent replaced the exponential and the divisions with the exact functions, put empty inline assembly around the exponential to stop AMD's compiler from fusing multiplications with additions, and rebuilt the A100's order of addition within each warp. The exact kernel is 2.3 times slower than native. The native latency was measured with the same evaluator against an MI210 capture, since the evaluator times only exact kernels.
+
+Limits: one run, one kernel, one config and one A100. The 4-warp config was not tried. This differs from the reduction runs of F17 in kernel, warp count, functions, prompt facts and sanity check, so no single one of them can be credited. The speed was not optimized.
+
+Evidence: `runs/softmax-blind/` (`run_softmax.py`, `score.sh`, `FROZEN.sha256`, `r1/`, `native_vs_a100.json`) and `captures/a100-ref-514612/`. All untracked.
+
+## F21: Which PTX Gym kernels the exact math functions cover (2026-12-22)
+
+Every kernel in `ptx_gym.kernels` and `ptx_gym.kernels.bf16` was launched on MI210 in its default config, and the same compile request was repeated offline for the A100. Of 68 kernels, 50 compile. The 16 FP8 kernels do not, because Triton rejects their `fp8e4nv` type for the A100, and `MambaICLR2026Forward` and `MambaICLR2026Step` stop with an inline assembly error.
+
+| Group | Kernels | State |
+|---|---|---|
+| Ordinary arithmetic, plus at most `ex2`, `rcp`, `rsqrt` or `div.full` | 25 | covered by F19 |
+| Tensor-core `mma`: 16 with FP16 inputs and FP32 sums, 4 with BF16, 2 with TF32, 1 with INT8 and FP16 | 23 | no exact model of `mma` as an instruction |
+| Floating-point atomic additions | 2 | result can depend on their order |
+
+`FlashSinkhornFusedSchurMatvec`, one of the TF32 kernels, also uses `rcp.approx.ftz.f64`, which has not been recorded.
+
+Limits: this counts instructions and compares no outputs. "Covered" means that nothing is known to be missing, not that a matching kernel exists. Only default configs were compiled. The saved code of ten kernels was compiled with AMD's default `num_stages` and is not the A100's; F22 corrects it. The groups do not change.
+
+Evidence: `runs/kernel-survey/` (`survey.py`, and per kernel the A100 LLVM IR, PTX and counts). Untracked.
+
+## F22: How far unmodified MI210 kernels are from the A100 (2026-12-22)
+
+A100 job 514826 captured 40 PTX Gym kernels (`ptx_gym/capture/gym.py`) in their default configs, on 5 visible and 4 sealed inputs each. The same capture ran on MI210 with unmodified Triton. The 21 kernels without `mma` had identical inputs on both machines:
+
+| Result on MI210 | Kernels |
+|---|---|
+| Exact on all 9 inputs (8) | `AdversialReLUKernel`, `ReLUFloat16Kernel`, `ChanMixICLR2026SetCache`, `RandomKernel1` to `RandomKernel5` |
+| Exact except for NaN bits on the NaN/Inf input (8) | `AddFloat16Kernel`, `ChanMixICLR2026GetCache`, `Dion2TritonPostOrthogonalize`, `GELUFloat16Kernel`, `LionNeurIPS2023Optimizer`, `MatrixMultiplicationFloat32`, `RoPEFloat16Kernel`, `SiLUFloat16Kernel` |
+| Numbers differ (5) | `RMSNormFloat16Kernel`, `SigmoidFloat16Kernel`, `SoftmaxFloat16Kernel`, `SwiGLUFloat16Kernel` (at most 1 step), `HouseholderDiagonalizedLinearAttentionICLR2026Backward` (up to 131072 steps) |
+
+Every A100 NaN seen was `0x7fffffff` in FP32 and `0x7fff` in FP16, in the first 500 differing NaNs of each output.
+
+None of the 19 `mma` kernels is exact. For `FlashAttentionNeurIPS2022Backward` and `ForgettingAttentionICLR2025Backward` that comparison means nothing: their inputs differ between the machines on all 9 cases, probably because the inputs come from running the forward kernel.
+
+Offline A100 code (F17) first differed for ten kernels, because the survey passed AMD's default `num_stages` of 2; NVIDIA's is 3. With 3, the offline PTX instructions match the A100's for all 40 kernels.
+
+Limits: exact on 9 inputs does not prove exact on all. FP16 outputs hide small FP32 differences, so `GELUFloat16Kernel` and `SiLUFloat16Kernel` may still differ on other inputs. One A100, default configs only.
+
+Evidence: `captures/a100-gym-514826/`, `runs/gym-capture-test/` (`native_score.py`, `nan_check.py`, `native_vs_a100.json`), `runs/kernel-survey/stages3/`. All untracked.
+
+## F23: Five blind agents, four bit-exact kernels (2026-12-22)
+
+One Claude Opus 5.6 run (high effort) per kernel, for the five kernels of F22 without `mma` whose numbers differ. The setup follows F20, with three changes: the agent could also read the A100's machine code (compiled offline and disassembled), its check compared with the native MI210 kernel instead of PyTorch, and the prompt had rules for FP16 NaN (`0x7fff`) and for merged operations. The agents saw no A100 outputs or scores. All five ran at the same time, each on its own GPU. Each final kernel was scored once, on 5 visible and 4 sealed inputs.
+
+| Kernel | Native exact | Agent exact | Native latency | Agent latency | Output tokens |
+|---|---|---|---|---|---|
+| `SigmoidFloat16Kernel` | 4 of 9 | 9 of 9 | 0.019 ms | 0.079 ms | 5,929 |
+| `SoftmaxFloat16Kernel` | 2 of 9 | 9 of 9 | 0.036 ms | 0.075 ms | 16,899 |
+| `RMSNormFloat16Kernel` | 0 of 9 | 9 of 9 | 0.020 ms | 0.020 ms | 11,985 |
+| `HouseholderDiagonalizedLinearAttentionICLR2026Backward` | 2 of 9 | 9 of 9 | 0.209 ms | 0.300 ms | 42,344 |
+| `SwiGLUFloat16Kernel` | 2 of 9 | **2 of 9** | 0.021 ms | 0.083 ms | 5,722 |
+
+The SwiGLU kernel does the A100's operations in the right order in LLVM IR, but AMD's compiler turned its last multiplication and the conversion to FP16 into `v_fma_mixlo_f16`, which rounds once where the A100 rounds twice. The agent put barriers after its other operations but not there. This is very likely the whole cause: the instruction appears once per output value, and not in the exact Sigmoid, Softmax and RMSNorm kernels (Householder's machine code was not inspected). It is not proven, because no corrected kernel was run. The prompt said that AMD's compiler can fuse operations, but did not name this conversion.
+
+The Householder agent reported one assumption: on the A100 two threads write slightly different values to one shared-memory address, and it assumed that the higher-numbered thread wins. That is not guaranteed by NVIDIA. The A100 outputs agree with it on these 9 inputs.
+
+Limits: one run per kernel, default configs, one A100, so this says nothing about how often a run succeeds. Nobody optimized the speed.
+
+Evidence: `runs/gym-swarm/` (`run_kernel.py`, `child.py`, `score.py`, `FROZEN.sha256`, `runs/<kernel>/`, and `show_asm.py` for the diagnosis). All untracked.
