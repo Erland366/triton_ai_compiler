@@ -405,3 +405,13 @@ The Householder agent reported one assumption: on the A100 two threads write sli
 Limits: one run per kernel, default configs, one A100, so this says nothing about how often a run succeeds. Nobody optimized the speed.
 
 Evidence: `runs/gym-swarm/` (`run_kernel.py`, `child.py`, `score.py`, `FROZEN.sha256`, `runs/<kernel>/`, and `show_asm.py` for the diagnosis). All untracked.
+
+## F24: One missing barrier explains the SwiGLU failure of F23 (2026-12-23)
+
+The failed SwiGLU kernel of F23 was changed by hand in one place: an empty inline assembly (`call float asm "", "=v,0"`) between the last multiplication and the conversion to FP16, so that AMD's compiler cannot merge them into `v_fma_mixlo_f16`. Nothing else changed. Scored once against the same capture, it is exact on all 9 inputs, sealed ones included, where the agent's kernel was exact on 2. Latency is 0.082 ms, against 0.021 ms for native.
+
+So the rule for future prompts is: put a barrier between a multiplication (or fused multiply-add) and a conversion to FP16, unless the A100 also rounds only once.
+
+This is a repair made after seeing the failure and its diagnosis, not a blind result: F23's count stays at four of five.
+
+Evidence: `runs/gym-swarm/swiglu_fix/` (`one_barrier.llir`, `score.json`). Untracked.
